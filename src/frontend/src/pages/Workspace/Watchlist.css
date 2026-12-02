@@ -1,0 +1,260 @@
+
+.watchlist-panel {
+  min-width: 0;
+}
+
+.watchlist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.watchlist-add-button,
+.watchlist-submit {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: #ffffff;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.watchlist-add-button:hover,
+.watchlist-submit:hover {
+  background: var(--accent-hover);
+}
+
+.watchlist-add-button span {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.watchlist-form {
+  margin-top: 16px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.watchlist-form-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr 110px auto;
+  gap: 8px;
+}
+
+.watchlist-form input,
+.watchlist-form select,
+.watchlist-search {
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  outline: none;
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+}
+
+.watchlist-form input:focus,
+.watchlist-form select:focus,
+.watchlist-search:focus {
+  border-color: var(--accent);
+}
+
+.watchlist-form-error {
+  margin: 9px 0 0;
+  color: var(--negative);
+  font-size: 11px;
+}
+
+.watchlist-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 18px 0 13px;
+}
+
+.watchlist-search {
+  width: min(100%, 210px);
+}
+
+.watchlist-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.watchlist-filter {
+  min-height: 29px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.watchlist-filter:hover {
+  background: var(--surface);
+}
+
+.watchlist-filter-active {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.watchlist-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.watchlist-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.watchlist-table th {
+  padding: 11px 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.watchlist-table td {
+  padding: 12px 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.watchlist-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.watchlist-asset {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.watchlist-asset-symbol {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.watchlist-asset strong,
+.watchlist-asset small {
+  display: block;
+}
+
+.watchlist-asset strong {
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.watchlist-asset small {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.watchlist-type {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.watchlist-no-data {
+  color: var(--text-muted) !important;
+}
+
+.watchlist-remove {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 19px;
+}
+
+.watchlist-remove:hover {
+  background: var(--surface);
+  color: var(--negative);
+}
+
+.watchlist-no-results {
+  display: flex;
+  min-height: 110px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.watchlist-no-results span {
+  color: var(--text-secondary);
+}
+
+.watchlist-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+@media (max-width: 640px) {
+  .watchlist-form-fields {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .watchlist-submit {
+    min-height: 36px;
+  }
+
+  .watchlist-tools {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .watchlist-search {
+    width: 100%;
+  }
+}

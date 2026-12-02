@@ -1,0 +1,475 @@
+
+.anomaly-page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.anomaly-header {
+  min-height: 76px;
+  padding: 16px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+
+.anomaly-header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.anomaly-header p {
+  margin: 5px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.anomaly-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.anomaly-status .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.anomaly-conversation {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 24px;
+}
+
+.anomaly-welcome {
+  width: min(100%, 620px);
+  margin: 7vh auto 0;
+  text-align: center;
+}
+
+.anomaly-welcome-icon {
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 22px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.anomaly-welcome h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 23px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+}
+
+.anomaly-welcome > p {
+  max-width: 460px;
+  margin: 12px auto 28px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.anomaly-suggestions {
+  display: grid;
+  gap: 9px;
+  text-align: left;
+}
+
+.anomaly-suggestions button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.anomaly-suggestions button:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.anomaly-suggestions button span {
+  color: var(--text-muted);
+}
+
+.anomaly-message-list {
+  width: min(100%, 768px);
+  margin: 0 auto 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.anomaly-user-message {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.anomaly-user-bubble {
+  max-width: min(82%, 650px);
+  padding: 12px 15px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.anomaly-message-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.anomaly-dataset-card {
+  width: min(100%, 768px);
+  margin: 0 auto 18px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--surface-elevated);
+}
+
+.dataset-card-header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dataset-file-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.dataset-file-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dataset-file-info strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dataset-file-info span {
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.dataset-remove {
+  width: 27px;
+  height: 27px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 19px;
+  cursor: pointer;
+}
+
+.dataset-remove:hover {
+  background: var(--surface-hover);
+}
+
+.dataset-table-wrap {
+  overflow-x: auto;
+}
+
+.dataset-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  text-align: left;
+}
+
+.dataset-table th,
+.dataset-table td {
+  max-width: 190px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dataset-table th {
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.dataset-table td {
+  color: var(--text-primary);
+}
+
+.dataset-preview-footer {
+  padding: 9px 13px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.anomaly-confirmation {
+  width: min(100%, 768px);
+  margin: 0 auto 16px;
+  padding: 15px;
+  display: flex;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.confirmation-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.confirmation-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.confirmation-content > strong {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.confirmation-content > p {
+  margin: 6px 0 13px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.confirmation-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirmation-actions button {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.confirmation-cancel {
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+}
+
+.confirmation-approve {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: white;
+}
+
+.anomaly-notice {
+  width: min(100%, 768px);
+  margin: 0 auto 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.anomaly-composer-area {
+  width: min(calc(100% - 48px), 768px);
+  margin: 0 auto;
+  padding: 12px 0 15px;
+}
+
+.anomaly-file-error {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 9px;
+  color: var(--negative);
+  font-size: 11px;
+}
+
+.anomaly-attached-file {
+  width: fit-content;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.attached-file-meta {
+  color: var(--text-muted);
+}
+
+.anomaly-composer {
+  padding: 13px 14px 10px;
+  border: 1px solid var(--border);
+  border-radius: 17px;
+  background: var(--surface-elevated);
+  box-shadow: 0 5px 24px rgb(15 23 42 / 6%);
+}
+
+.anomaly-composer:focus-within {
+  border-color: var(--accent);
+}
+
+.anomaly-composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  max-height: 180px;
+  resize: vertical;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.anomaly-composer textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.anomaly-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.anomaly-attach-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.anomaly-attach-button:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+
+.anomaly-send-button {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: white;
+  cursor: pointer;
+}
+
+.anomaly-send-button:disabled {
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.anomaly-disclaimer {
+  margin: 9px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .anomaly-header {
+    padding: 13px 16px;
+  }
+
+  .anomaly-conversation {
+    padding: 22px 14px;
+  }
+
+  .anomaly-welcome {
+    margin-top: 5vh;
+  }
+
+  .anomaly-welcome h2 {
+    font-size: 20px;
+  }
+
+  .anomaly-composer-area {
+    width: calc(100% - 28px);
+  }
+}
