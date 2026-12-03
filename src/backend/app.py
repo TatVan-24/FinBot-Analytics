@@ -1,25 +1,53 @@
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 
-from api.routes.health import router as health_router
-
-
-app = FastAPI(
-    title="Financial Analysis API",
-    description="Backend API for the Financial Analysis platform",
-    version="0.1.0",
+from api.router import api_router
+from core.config import get_settings
+from core.logging import setup_logging
+from core.exceptions import (
+    AppException,
+    app_exception_handler,
+    validation_exception_handler,
+    unhandled_exception_handler,
 )
 
-# Allow the local React frontend to communicate with the backend.
+
+setup_logging()
+
+settings = get_settings()
+
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.app_version,
+    description="Backend API for the Financial Analysis platform",
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.include_router(health_router, prefix="/api/v1")
+app.add_exception_handler(
+    AppException,
+    app_exception_handler,
+)
+
+app.add_exception_handler(
+    RequestValidationError,
+    validation_exception_handler,
+)
+
+app.add_exception_handler(
+    Exception,
+    unhandled_exception_handler,
+)
+
+app.include_router(api_router)
 
 
 @app.get("/")
