@@ -184,3 +184,50 @@
     min-height: 230px;
   }
 }
+
+
+.trends-chart {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 240px;
+  padding: 0 12px 28px 90px;
+}
+
+.trends-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.chart-price-labels {
+  position: absolute;
+  top: 0;
+  bottom: 28px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.chart-date-labels {
+  position: absolute;
+  right: 12px;
+  bottom: 4px;
+  left: 90px;
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.chart-empty-state {
+  z-index: 1;
+}
+
+.trends-footer {
+  gap: 18px;
+}

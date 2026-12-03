@@ -258,3 +258,21 @@
     width: 100%;
   }
 }
+
+.watchlist-price {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.watchlist-change {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.watchlist-change.positive {
+  color: var(--positive);
+}
+
+.watchlist-change.negative {
+  color: var(--negative);
+}

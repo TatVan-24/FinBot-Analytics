@@ -1,102 +1,88 @@
-
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import "./MarketNews.css";
+import { getMarketNews } from "../../services/api";
 
 const NEWS_CATEGORIES = [
-  "All",
-  "AI & Technology",
-  "Stock Market",
-  "Crypto",
-  "Gold",
+  { value: "", label: "All categories" },
+  { value: "ai_technology", label: "AI & Technology" },
+  { value: "stock_market", label: "Stock Market" },
+  { value: "crypto", label: "Crypto" },
+  { value: "gold", label: "Gold" },
 ];
 
-const INITIAL_NEWS = [
-  {
-    id: 1,
-    category: "AI & Technology",
-    headline: "OpenAI introduces a new generation of AI models",
-    summary:
-      "Follow AI model releases, capability improvements, and their potential impact on the technology industry.",
-    source: "Demo source",
-    publishedAt: "Demo date",
-  },
-  {
-    id: 2,
-    category: "Stock Market",
-    headline: "Technology stocks remain in focus for global investors",
-    summary:
-      "Explore developments in the technology sector and factors that may influence investor expectations.",
-    source: "Demo source",
-    publishedAt: "Demo date",
-  },
-  {
-    id: 3,
-    category: "Crypto",
-    headline: "Digital asset markets attract renewed attention",
-    summary:
-      "Monitor developments in digital assets, market participation, and regulatory discussions.",
-    source: "Demo source",
-    publishedAt: "Demo date",
-  },
-  {
-    id: 4,
-    category: "Gold",
-    headline: "Investors monitor gold amid global economic uncertainty",
-    summary:
-      "Understand the factors affecting gold demand, including central bank activity and macroeconomic conditions.",
-    source: "Demo source",
-    publishedAt: "Demo date",
-  },
-  {
-    id: 5,
-    category: "AI & Technology",
-    headline: "AI investment continues to reshape the technology industry",
-    summary:
-      "Track investment trends in AI infrastructure, computing capacity, and enterprise adoption.",
-    source: "Demo source",
-    publishedAt: "Demo date",
-  },
-  {
-    id: 6,
-    category: "Stock Market",
-    headline: "Investors pay attention to earnings and market outlook",
-    summary:
-      "Company earnings and forward guidance remain important inputs for equity market analysis.",
-    source: "Demo source",
-    publishedAt: "Demo date",
-  },
-];
+const CATEGORY_LABELS = Object.fromEntries(
+  NEWS_CATEGORIES
+    .filter((item) => item.value)
+    .map((item) => [item.value, item.label])
+);
 
 const PAGE_SIZE = 3;
 
+function formatNewsDate(value) {
+  if (!value) return "Date unavailable";
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export default function MarketNews() {
-  const [news] = useState(INITIAL_NEWS);
+  const [news, setNews] = useState([]);
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("All");
+  const [category, setCategory] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
 
-  const filteredNews = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
+  const [pagination, setPagination] = useState({
+    page: 1,
+    page_size: PAGE_SIZE,
+    total_items: 0,
+    total_pages: 0,
+  });
 
-    return news.filter((item) => {
-      const matchesSearch =
-        item.headline.toLowerCase().includes(keyword) ||
-        item.summary.toLowerCase().includes(keyword);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-      const matchesCategory =
-        category === "All" || item.category === category;
+  useEffect(() => {
+    let active = true;
 
-      return matchesSearch && matchesCategory;
-    });
-  }, [news, search, category]);
+    async function loadNews() {
+      setLoading(true);
+      setError("");
 
-  const totalPages = Math.max(1, Math.ceil(filteredNews.length / PAGE_SIZE));
-  const safePage = Math.min(currentPage, totalPages);
+      try {
+        const response = await getMarketNews({
+          search,
+          category,
+          page: currentPage,
+          pageSize: PAGE_SIZE,
+        });
 
-  const visibleNews = filteredNews.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE
-  );
+        if (!active) return;
+
+        setNews(response.items || []);
+        setPagination(response.pagination);
+      } catch (err) {
+        if (!active) return;
+
+        setNews([]);
+        setError(err.message || "Unable to load market news");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    loadNews();
+
+    return () => {
+      active = false;
+    };
+  }, [search, category, currentPage]);
 
   function updateSearch(value) {
     setSearch(value);
@@ -107,6 +93,8 @@ export default function MarketNews() {
     setCategory(value);
     setCurrentPage(1);
   }
+
+  const totalPages = Math.max(pagination.total_pages || 0, 1);
 
   return (
     <section className="workspace-panel market-news-panel">
@@ -134,32 +122,62 @@ export default function MarketNews() {
           onChange={(event) => updateCategory(event.target.value)}
         >
           {NEWS_CATEGORIES.map((item) => (
-            <option value={item} key={item}>
-              {item === "All" ? "All categories" : item}
+            <option value={item.value} key={item.value}>
+              {item.label}
             </option>
           ))}
         </select>
       </div>
 
       <div className="market-news-list">
-        {visibleNews.map((item) => (
+        {loading && (
+          <div className="market-news-empty">
+            <strong>Loading market news...</strong>
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="market-news-empty">
+            <strong>Unable to load news</strong>
+            <span>{error}</span>
+          </div>
+        )}
+
+        {!loading && !error && news.map((item) => (
           <article className="market-news-item" key={item.id}>
             <div className="market-news-item-top">
-              <span className="market-news-category">{item.category}</span>
-              <span className="market-news-date">{item.publishedAt}</span>
+              <span className="market-news-category">
+                {CATEGORY_LABELS[item.category] || item.category}
+              </span>
+
+              <span className="market-news-date">
+                {formatNewsDate(item.published_at)}
+              </span>
             </div>
 
-            <h3>{item.headline}</h3>
+            <h3>
+              <a
+                href={item.article_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="market-news-article-link"
+              >
+                {item.title}
+              </a>
+            </h3>
+
             <p>{item.summary}</p>
 
             <div className="market-news-item-footer">
-              <span>{item.source}</span>
-              <span className="market-news-demo-label">Demo content</span>
+              <span>{item.source?.name || "Unknown source"}</span>
+              {item.is_hot && (
+                <span className="market-news-hot-label">HOT</span>
+              )}
             </div>
           </article>
         ))}
 
-        {visibleNews.length === 0 && (
+        {!loading && !error && news.length === 0 && (
           <div className="market-news-empty">
             <strong>No news found</strong>
             <span>Try a different keyword or category.</span>
@@ -169,30 +187,34 @@ export default function MarketNews() {
 
       <div className="market-news-pagination">
         <span>
-          {filteredNews.length === 0
-            ? "No results"
-            : `Showing ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(
-                safePage * PAGE_SIZE,
-                filteredNews.length
-              )} of ${filteredNews.length} articles`}
+          {loading
+            ? "Loading..."
+            : pagination.total_items === 0
+              ? "No results"
+              : `Showing ${
+                  (pagination.page - 1) * pagination.page_size + 1
+                }–${Math.min(
+                  pagination.page * pagination.page_size,
+                  pagination.total_items
+                )} of ${pagination.total_items} articles`}
         </span>
 
         <div className="market-news-page-actions">
           <button
             type="button"
-            disabled={safePage <= 1}
+            disabled={loading || currentPage <= 1}
             onClick={() => setCurrentPage((page) => page - 1)}
           >
             Previous
           </button>
 
           <span>
-            {safePage} / {totalPages}
+            {currentPage} / {totalPages}
           </span>
 
           <button
             type="button"
-            disabled={safePage >= totalPages}
+            disabled={loading || currentPage >= totalPages}
             onClick={() => setCurrentPage((page) => page + 1)}
           >
             Next

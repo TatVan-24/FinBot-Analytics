@@ -1,5 +1,9 @@
-
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  getGoldMarket,
+  getStockMarket,
+  getCryptoMarket,
+} from "../../services/api";
 import "./Watchlist.css";
 
 const INITIAL_ASSETS = [
@@ -12,8 +16,60 @@ const INITIAL_ASSETS = [
 
 const FILTERS = ["All", "Gold", "Stock", "Crypto"];
 
+function formatPrice(value, currency = "USD") {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: 2,
+  }).format(Number(value));
+}
+
+function formatChange(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+
+  const number = Number(value);
+  return `${number > 0 ? "+" : ""}${number.toFixed(2)}%`;
+}
+
+async function fetchAssetMarket(asset) {
+  let response;
+
+  switch (asset.type) {
+    case "Gold":
+      response = await getGoldMarket();
+      return {
+        price: response.market?.price,
+        change: response.market?.change_percent,
+        currency: response.asset?.quote_currency || "USD",
+      };
+
+    case "Stock":
+      response = await getStockMarket(asset.symbol);
+      return {
+        price: response.market?.price,
+        change: response.market?.change_percent,
+        currency: response.asset?.currency || "USD",
+      };
+
+    case "Crypto":
+      response = await getCryptoMarket(asset.symbol);
+      return {
+        price: response.market?.price,
+        change: response.market?.change_percent_24h,
+        currency: response.market?.currency || "USD",
+      };
+
+    default:
+      throw new Error("Unsupported asset type");
+  }
+}
+
 export default function Watchlist() {
   const [assets, setAssets] = useState(INITIAL_ASSETS);
+  const [marketData, setMarketData] = useState({});
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
   const [showForm, setShowForm] = useState(false);
@@ -23,6 +79,36 @@ export default function Watchlist() {
     type: "Stock",
   });
   const [formError, setFormError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadMarketData() {
+      setLoading(true);
+
+      const results = await Promise.all(
+        assets.map(async (asset) => {
+          try {
+            const data = await fetchAssetMarket(asset);
+            return [asset.id, data];
+          } catch {
+            return [asset.id, null];
+          }
+        })
+      );
+
+      if (!cancelled) {
+        setMarketData(Object.fromEntries(results));
+        setLoading(false);
+      }
+    }
+
+    loadMarketData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [assets]);
 
   const filteredAssets = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -75,6 +161,11 @@ export default function Watchlist() {
 
   function removeAsset(id) {
     setAssets((current) => current.filter((asset) => asset.id !== id));
+    setMarketData((current) => {
+      const updated = { ...current };
+      delete updated[id];
+      return updated;
+    });
   }
 
   return (
@@ -187,37 +278,47 @@ export default function Watchlist() {
           </thead>
 
           <tbody>
-            {filteredAssets.map((asset) => (
-              <tr key={asset.id}>
-                <td>
-                  <div className="watchlist-asset">
-                    <span className="watchlist-asset-symbol">
-                      {asset.symbol.slice(0, 3)}
-                    </span>
-                    <span>
-                      <strong>{asset.name}</strong>
-                      <small>{asset.symbol}</small>
-                    </span>
-                  </div>
-                </td>
-                <td>
-                  <span className="watchlist-type">{asset.type}</span>
-                </td>
-                <td className="watchlist-no-data">—</td>
-                <td className="watchlist-no-data">—</td>
-                <td>
-                  <button
-                    type="button"
-                    className="watchlist-remove"
-                    onClick={() => removeAsset(asset.id)}
-                    aria-label={`Remove ${asset.name}`}
-                    title="Remove from watchlist"
-                  >
-                    ×
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {filteredAssets.map((asset) => {
+              const data = marketData[asset.id];
+
+              return (
+                <tr key={asset.id}>
+                  <td>
+                    <div className="watchlist-asset">
+                      <span className="watchlist-asset-symbol">
+                        {asset.symbol.slice(0, 3)}
+                      </span>
+                      <span>
+                        <strong>{asset.name}</strong>
+                        <small>{asset.symbol}</small>
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <span className="watchlist-type">{asset.type}</span>
+                  </td>
+                  <td className={data ? "" : "watchlist-no-data"}>
+                    {loading && !data
+                      ? "Loading..."
+                      : formatPrice(data?.price, data?.currency)}
+                  </td>
+                  <td className={data ? "" : "watchlist-no-data"}>
+                    {formatChange(data?.change)}
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="watchlist-remove"
+                      onClick={() => removeAsset(asset.id)}
+                      aria-label={`Remove ${asset.name}`}
+                      title="Remove from watchlist"
+                    >
+                      ×
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
 
@@ -231,7 +332,7 @@ export default function Watchlist() {
 
       <div className="watchlist-footer">
         <span>{filteredAssets.length} assets displayed</span>
-        <span>Demo data · Prices unavailable</span>
+        <span>Market data · Backend provider</span>
       </div>
     </section>
   );

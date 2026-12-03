@@ -12,7 +12,7 @@ from core.exceptions import (
     validation_exception_handler,
     unhandled_exception_handler,
 )
-
+from core.database import init_db
 
 setup_logging()
 
@@ -23,6 +23,8 @@ app = FastAPI(
     version=settings.app_version,
     description="Backend API for the Financial Analysis platform",
 )
+
+init_db()
 
 app.add_middleware(
     CORSMiddleware,

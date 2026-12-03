@@ -145,3 +145,9 @@ infrastructure/environments/dev/*.json
 
 # Ignore local eval results in src/tests
 src/tests/eval/
+
+# Local database
+src/backend/data/
+
+# Local uploaded files
+src/backend/storage/uploads/

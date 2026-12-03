@@ -1,39 +1,7 @@
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { getReports, deleteReport as deleteReportApi } from "../../services/api";
 import "./Reports.css";
-
-const INITIAL_REPORTS = [
-  {
-    id: "RPT-001",
-    title: "Gold Market Analysis",
-    category: "Market Research",
-    status: "Completed",
-    createdAt: "2026-12-01",
-    updatedAt: "2026-12-01",
-    summary: "Analysis of gold market trends and price movements.",
-    html: "<h1>Gold Market Analysis</h1><p>Demo report. Real financial data is not connected yet.</p>",
-  },
-  {
-    id: "RPT-002",
-    title: "Apple Financial Research",
-    category: "Company Research",
-    status: "Completed",
-    createdAt: "2026-11-29",
-    updatedAt: "2026-11-30",
-    summary: "Company performance and financial indicators.",
-    html: "<h1>Apple Financial Research</h1><p>Demo report. Real financial data is not connected yet.</p>",
-  },
-  {
-    id: "RPT-003",
-    title: "Transaction Anomaly Report",
-    category: "Anomaly Detection",
-    status: "Draft",
-    createdAt: "2026-11-28",
-    updatedAt: "2026-11-28",
-    summary: "A sample report for detected transaction anomalies.",
-    html: "<h1>Transaction Anomaly Report</h1><p>Demo report. No prediction has been performed.</p>",
-  },
-];
 
 const CATEGORIES = [
   "All categories",
@@ -41,6 +9,15 @@ const CATEGORIES = [
   "Company Research",
   "Anomaly Detection",
 ];
+
+function normalizeReport(report) {
+  return {
+    ...report,
+    status: report.status.charAt(0).toUpperCase() + report.status.slice(1),
+    createdAt: report.created_at?.slice(0, 10) || "",
+    updatedAt: report.updated_at?.slice(0, 10) || "",
+  };
+}
 
 function Icon({ name, size = 17 }) {
   const paths = {
@@ -85,31 +62,49 @@ function ReportPreview({ report, onClose }) {
 }
 
 export default function Reports() {
-  const [reports, setReports] = useState(INITIAL_REPORTS);
+  const [reports, setReports] = useState([]);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All categories");
   const [status, setStatus] = useState("All statuses");
   const [selectedReport, setSelectedReport] = useState(null);
   const [chatPrompt, setChatPrompt] = useState("");
   const [chatNotice, setChatNotice] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
 
-  const filteredReports = useMemo(() => {
-    return reports.filter((report) => {
-      const matchesSearch =
-        report.title.toLowerCase().includes(search.toLowerCase()) ||
-        report.id.toLowerCase().includes(search.toLowerCase());
+  useEffect(() => {
+    let active = true;
 
-      const matchesCategory =
-        category === "All categories" || report.category === category;
+    async function loadReports() {
+      setIsLoading(true);
+      setLoadError("");
 
-      const matchesStatus =
-        status === "All statuses" || report.status === status;
+      try {
+        const result = await getReports({
+          search,
+          category,
+          status: status === "All statuses" ? "" : status,
+        });
 
-      return matchesSearch && matchesCategory && matchesStatus;
-    });
-  }, [reports, search, category, status]);
+        if (active) {
+          setReports(result.items.map(normalizeReport));
+        }
+      } catch (error) {
+        if (active) setLoadError(error.message);
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    }
 
-  function downloadReport(report) {
+    loadReports();
+
+    return () => {
+      active = false;
+    };
+  }, [search, category, status]);
+
+  async function downloadReport(report) {
     const blob = new Blob([report.html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -121,9 +116,19 @@ export default function Reports() {
     URL.revokeObjectURL(url);
   }
 
-  function deleteReport(reportId) {
-    setReports((current) => current.filter((report) => report.id !== reportId));
-    if (selectedReport?.id === reportId) setSelectedReport(null);
+  async function handleDeleteReport(reportId) {
+    setActionError("");
+
+    try {
+      await deleteReportApi(reportId);
+      setReports((current) => current.filter((report) => report.id !== reportId));
+
+      if (selectedReport?.id === reportId) {
+        setSelectedReport(null);
+      }
+    } catch (error) {
+      setActionError(error.message);
+    }
   }
 
   function handleChatSubmit(event) {
@@ -143,7 +148,7 @@ export default function Reports() {
           <h1>Reports</h1>
           <p>Manage, review and export your financial research reports</p>
         </div>
-        <span className="reports-local-status">Local UI · Demo data</span>
+        <span className="reports-local-status">Backend connected</span>
       </header>
 
       <div className="reports-content">
@@ -172,19 +177,30 @@ export default function Reports() {
           <div className="reports-list-heading">
             <div>
               <h2>Your reports</h2>
-              <p>{filteredReports.length} reports found</p>
+              <p>{reports.length} reports found</p>
             </div>
           </div>
 
+          {actionError && <p role="alert">{actionError}</p>}
+
           <div className="reports-list">
-            {filteredReports.length === 0 ? (
+            {isLoading ? (
+              <div className="reports-empty">
+                <strong>Loading reports...</strong>
+              </div>
+            ) : loadError ? (
+              <div className="reports-empty">
+                <strong>Could not load reports</strong>
+                <p>{loadError}</p>
+              </div>
+            ) : reports.length === 0 ? (
               <div className="reports-empty">
                 <Icon name="file" size={27} />
                 <strong>No reports found</strong>
                 <p>Try changing your search or filters.</p>
               </div>
             ) : (
-              filteredReports.map((report) => (
+              reports.map((report) => (
                 <article className="report-card" key={report.id}>
                   <div className="report-card-icon">
                     <Icon name="file" size={20} />
@@ -212,7 +228,7 @@ export default function Reports() {
                     <button title="Download HTML" onClick={() => downloadReport(report)}>
                       <Icon name="download" />
                     </button>
-                    <button title="Delete" onClick={() => deleteReport(report.id)}>
+                    <button title="Delete" onClick={() => handleDeleteReport(report.id)}>
                       <Icon name="trash" />
                     </button>
                   </div>

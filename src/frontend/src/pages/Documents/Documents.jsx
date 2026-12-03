@@ -1,41 +1,23 @@
-
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  getDocuments,
+  uploadDocument,
+  deleteDocument as deleteDocumentApi,
+} from "../../services/api";
 import "./Documents.css";
 
-const INITIAL_DOCUMENTS = [
-  {
-    id: "DOC-001",
-    name: "gold_market_research.pdf",
-    type: "PDF",
-    size: 2457600,
-    status: "Ready",
-    uploadedAt: "2026-12-01",
-  },
-  {
-    id: "DOC-002",
-    name: "company_financials.csv",
-    type: "CSV",
-    size: 128000,
-    status: "Ready",
-    uploadedAt: "2026-11-30",
-  },
-  {
-    id: "DOC-003",
-    name: "investment_strategy.md",
-    type: "MD",
-    size: 24500,
-    status: "Processing",
-    uploadedAt: "2026-11-29",
-  },
-  {
-    id: "DOC-004",
-    name: "market_notes.txt",
-    type: "TXT",
-    size: 8900,
-    status: "Failed",
-    uploadedAt: "2026-11-27",
-  },
-];
+function mapDocument(document) {
+  return {
+    id: document.id,
+    name: document.filename,
+    type: document.file_extension.toUpperCase(),
+    size: document.size_bytes,
+    status:
+      document.status.charAt(0).toUpperCase() +
+      document.status.slice(1),
+    uploadedAt: document.created_at.slice(0, 10),
+  };
+}
 
 const SUPPORTED_TYPES = ["pdf", "txt", "md", "csv"];
 
@@ -106,7 +88,9 @@ function DocumentPreview({ document, onClose }) {
 }
 
 export default function Documents() {
-  const [documents, setDocuments] = useState(INITIAL_DOCUMENTS);
+  const [documents, setDocuments] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("All types");
   const [statusFilter, setStatusFilter] = useState("All statuses");
@@ -114,6 +98,25 @@ export default function Documents() {
   const [chatPrompt, setChatPrompt] = useState("");
   const [chatNotice, setChatNotice] = useState("");
   const [uploadNotice, setUploadNotice] = useState("");
+
+  useEffect(() => {
+    async function loadDocuments() {
+      try {
+        setIsLoading(true);
+        setLoadError("");
+
+        const response = await getDocuments();
+        setDocuments(response.items.map(mapDocument));
+      } catch (error) {
+        setLoadError(error.message);
+      } finally {
+        setIsLoading(false);
+      }
+    }
+
+    loadDocuments();
+  }, []);
+
   const fileInputRef = useRef(null);
 
   const filteredDocuments = useMemo(() => {
@@ -132,49 +135,71 @@ export default function Documents() {
     });
   }, [documents, search, typeFilter, statusFilter]);
 
-  function handleUpload(event) {
+  async function handleUpload(event) {
     const files = Array.from(event.target.files || []);
     if (!files.length) return;
 
-    const accepted = [];
-    const rejected = [];
+    const uploaded = [];
+    const failed = [];
 
-    files.forEach((file) => {
+    for (const file of files) {
       const extension = file.name.split(".").pop()?.toLowerCase();
 
       if (!SUPPORTED_TYPES.includes(extension)) {
-        rejected.push(file.name);
-        return;
+        failed.push(`${file.name}: unsupported file type`);
+        continue;
       }
 
-      accepted.push({
-        id: crypto.randomUUID(),
-        name: file.name,
-        type: extension.toUpperCase(),
-        size: file.size,
-        status: "Uploaded",
-        uploadedAt: new Date().toISOString().slice(0, 10),
-      });
-    });
+      if (file.size === 0) {
+        failed.push(`${file.name}: empty file`);
+        continue;
+      }
 
-    if (accepted.length) {
-      setDocuments((current) => [...accepted, ...current]);
+      if (file.size > 10 * 1024 * 1024) {
+        failed.push(`${file.name}: exceeds 10 MB`);
+        continue;
+      }
+
+      try {
+        const document = await uploadDocument(file);
+        uploaded.push(mapDocument(document));
+      } catch (error) {
+        failed.push(`${file.name}: ${error.message}`);
+      }
+    }
+
+    if (uploaded.length) {
+      setDocuments((current) => [...uploaded, ...current]);
     }
 
     setUploadNotice(
       [
-        accepted.length ? `${accepted.length} file(s) added locally.` : "",
-        rejected.length ? `Unsupported: ${rejected.join(", ")}` : "",
-        "Files are not uploaded to the server yet.",
+        uploaded.length
+          ? `${uploaded.length} file(s) uploaded successfully.`
+          : "",
+        ...failed,
       ].filter(Boolean).join(" ")
     );
 
     event.target.value = "";
   }
 
-  function deleteDocument(id) {
-    setDocuments((current) => current.filter((item) => item.id !== id));
-    if (selectedDocument?.id === id) setSelectedDocument(null);
+  async function deleteDocument(id) {
+    try {
+      await deleteDocumentApi(id);
+
+      setDocuments((current) =>
+        current.filter((item) => item.id !== id)
+      );
+
+      if (selectedDocument?.id === id) {
+        setSelectedDocument(null);
+      }
+
+      setUploadNotice("Document deleted successfully.");
+    } catch (error) {
+      setUploadNotice(`Failed to delete document: ${error.message}`);
+    }
   }
 
   function handleChatSubmit(event) {
@@ -273,11 +298,23 @@ export default function Documents() {
                 </tr>
               </thead>
               <tbody>
-                {filteredDocuments.map((document) => (
+                {isLoading ? (
+                  <tr>
+                    <td colSpan="6">Loading documents...</td>
+                  </tr>
+                ) : loadError ? (
+                  <tr>
+                    <td colSpan="6">
+                      Failed to load documents: {loadError}
+                    </td>
+                  </tr>
+                ) : filteredDocuments.map((document) => (
                   <tr key={document.id}>
                     <td>
                       <div className="document-name-cell">
-                        <span className="document-row-icon"><Icon name="file" size={16} /></span>
+                        <span className="document-row-icon">
+                          <Icon name="file" size={16} />
+                        </span>
                         <div>
                           <strong>{document.name}</strong>
                           <small>{document.id}</small>
@@ -307,7 +344,7 @@ export default function Documents() {
               </tbody>
             </table>
 
-            {filteredDocuments.length === 0 && (
+            {!isLoading && !loadError && filteredDocuments.length === 0 && (
               <div className="documents-empty">
                 <Icon name="file" size={26} />
                 <strong>No documents found</strong>
