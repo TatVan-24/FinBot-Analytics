@@ -108,3 +108,22 @@ class DocumentRepository:
             )
 
             return cursor.rowcount > 0
+
+    def update_status(
+        self,
+        document_id: str,
+        owner_id: str,
+        status: str,
+        updated_at: str,
+    ) -> bool:
+        with get_db() as db:
+            cursor = db.execute(
+                """
+                UPDATE documents
+                SET status = ?, updated_at = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (status, updated_at, document_id, owner_id),
+            )
+
+            return cursor.rowcount > 0
