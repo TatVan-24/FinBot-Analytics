@@ -98,3 +98,5 @@ docker-compose.override.yaml
 .DS_Store
 Thumbs.db
 *.zip
+backup_before_finbot_ui/
+idea/

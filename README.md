@@ -99,3 +99,161 @@ Xây dựng một nền tảng research agent hoàn chỉnh trong **8 tuần** (
 ---
 
 ## 🏗 Architecture
+
+Financial Analysis/
+├── architecture
+├── backup_before_finbot_ui
+│   └── src
+│       └── frontend
+│           ├── public
+│           │   └── favicon.svg
+│           ├── src
+│           │   ├── pages
+│           │   │   └── Analyze
+│           │   │       └── Analyze.jsx
+│           │   ├── App.css
+│           │   ├── App.jsx
+│           │   └── index.css
+│           └── index.html
+├── infrastructure
+├── src
+│   ├── agent
+│   ├── backend
+│   │   ├── api
+│   │   │   ├── dependencies
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── auth.py
+│   │   │   ├── routes
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── conversations.py
+│   │   │   │   ├── documents.py
+│   │   │   │   ├── health.py
+│   │   │   │   ├── market.py
+│   │   │   │   └── reports.py
+│   │   │   ├── __init__.py
+│   │   │   └── router.py
+│   │   ├── core
+│   │   │   ├── __init__.py
+│   │   │   ├── config.py
+│   │   │   ├── database.py
+│   │   │   ├── exceptions.py
+│   │   │   └── logging.py
+│   │   ├── repositories
+│   │   │   ├── __init__.py
+│   │   │   ├── analysis_run_repository.py
+│   │   │   ├── artifact_repository.py
+│   │   │   ├── artifact_version_repository.py
+│   │   │   ├── chunk_repository.py
+│   │   │   ├── conversation_repository.py
+│   │   │   ├── dataset_repository.py
+│   │   │   ├── document_repository.py
+│   │   │   ├── ingestion_job_repository.py
+│   │   │   └── message_repository.py
+│   │   ├── schemas
+│   │   │   ├── conversations
+│   │   │   │   └── conversation.py
+│   │   │   ├── documents
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── document.py
+│   │   │   ├── market
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── crypto.py
+│   │   │   │   ├── gold.py
+│   │   │   │   ├── news.py
+│   │   │   │   └── stocks.py
+│   │   │   ├── reports
+│   │   │   │   └── report.py
+│   │   │   ├── __init__.py
+│   │   │   └── common.py
+│   │   ├── services
+│   │   │   ├── artifacts
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── service.py
+│   │   │   ├── conversations
+│   │   │   │   ├── conversation.py
+│   │   │   │   └── service.py
+│   │   │   ├── documents
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── service.py
+│   │   │   ├── market
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── cache.py
+│   │   │   │   ├── history.py
+│   │   │   │   ├── mock_provider.py
+│   │   │   │   ├── provider.py
+│   │   │   │   └── service.py
+│   │   │   ├── reports
+│   │   │   └── __init__.py
+│   │   ├── tests
+│   │   │   ├── __init__.py
+│   │   │   ├── test_artifact_repository.py
+│   │   │   ├── test_artifact_service.py
+│   │   │   ├── test_conversation_service.py
+│   │   │   ├── test_conversations_api.py
+│   │   │   ├── test_document_repository.py
+│   │   │   ├── test_document_service_integration.py
+│   │   │   ├── test_document_service.py
+│   │   │   ├── test_documents_api.py
+│   │   │   ├── test_knowledge_repositories.py
+│   │   │   ├── test_local_file_storage.py
+│   │   │   ├── test_market_api.py
+│   │   │   ├── test_market_cache.py
+│   │   │   ├── test_market_service_cache.py
+│   │   │   └── test_reports_api.py
+│   │   ├── __init__.py
+│   │   ├── app.py
+│   │   └── requirements.txt
+│   ├── frontend
+│   │   ├── public
+│   │   │   ├── favicon.svg
+│   │   │   └── icons.svg
+│   │   ├── src
+│   │   │   ├── assets
+│   │   │   │   ├── hero.png
+│   │   │   │   ├── react.svg
+│   │   │   │   └── vite.svg
+│   │   │   ├── components
+│   │   │   │   └── BackendStatus.jsx
+│   │   │   ├── pages
+│   │   │   │   ├── Analyze
+│   │   │   │   │   ├── Analyze.css
+│   │   │   │   │   └── Analyze.jsx
+│   │   │   │   ├── Anomaly
+│   │   │   │   │   ├── Anomaly.css
+│   │   │   │   │   └── Anomaly.jsx
+│   │   │   │   ├── Documents
+│   │   │   │   │   ├── Documents.css
+│   │   │   │   │   └── Documents.jsx
+│   │   │   │   ├── Reports
+│   │   │   │   │   ├── Reports.css
+│   │   │   │   │   └── Reports.jsx
+│   │   │   │   └── Workspace
+│   │   │   │       ├── MarketNews.css
+│   │   │   │       ├── MarketNews.jsx
+│   │   │   │       ├── MarketTrends.css
+│   │   │   │       ├── MarketTrends.jsx
+│   │   │   │       ├── Watchlist.css
+│   │   │   │       ├── Watchlist.jsx
+│   │   │   │       ├── Workspace.css
+│   │   │   │       └── Workspace.jsx
+│   │   │   ├── services
+│   │   │   │   └── api.js
+│   │   │   ├── App.css
+│   │   │   ├── App.jsx
+│   │   │   ├── index.css
+│   │   │   └── main.jsx
+│   │   ├── .env.development
+│   │   ├── .gitignore
+│   │   ├── eslint.config.js
+│   │   ├── index.html
+│   │   ├── package-lock.json
+│   │   ├── package.json
+│   │   ├── README.md
+│   │   └── vite.config.js
+│   ├── models
+│   └── rag
+├── .env
+├── .gitignore
+├── financial-analysis-single-conversation-reset-context.zip
+├── FinBot_Analytics_Aurora_Glass_v1.zip
+└── README.md
