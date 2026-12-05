@@ -465,3 +465,69 @@
 .backend-status.checking .backend-status-dot {
   background: var(--warning);
 }
+/* FinBot Analytics — Aurora Glass visual layer */
+.app-shell{position:relative;isolation:isolate;background:var(--gradient-aurora),var(--canvas)}
+.sidebar{background:var(--sidebar-bg);color:var(--sidebar-text);border-right:1px solid color-mix(in srgb,var(--border) 78%,transparent);box-shadow:12px 0 42px rgb(15 23 42 / 5%);backdrop-filter:blur(var(--glass-blur-sidebar)) saturate(var(--glass-saturate));-webkit-backdrop-filter:blur(var(--glass-blur-sidebar)) saturate(var(--glass-saturate))}
+.sidebar-brand{min-height:54px;gap:12px;margin-bottom:34px}
+.brand-mark{display:flex;align-items:center;justify-content:center;gap:1px;border:1px solid rgb(255 255 255 / 42%);border-radius:12px;background:var(--gradient-brand);box-shadow:0 7px 20px rgb(2 132 199 / 18%),inset 0 1px 0 rgb(255 255 255 / 55%);color:#10212B;font-size:14px;font-weight:800;letter-spacing:-.08em}
+.brand-mark span:last-child{color:#075985}
+.brand-name{display:flex;align-items:baseline;gap:0;overflow:visible;font-size:17px;font-weight:800;letter-spacing:-.055em}
+.brand-fin{background:var(--gradient-amber);background-clip:text;-webkit-background-clip:text;color:transparent}
+.brand-bot{background:var(--gradient-cyan);background-clip:text;-webkit-background-clip:text;color:transparent}
+.brand-caption{color:var(--text-muted);font-size:10px;font-weight:600;letter-spacing:.075em;text-transform:uppercase}
+.sidebar-section-label{color:var(--text-muted);letter-spacing:.14em}
+.nav-item{color:var(--sidebar-text);border:1px solid transparent;transition:background 160ms ease,color 160ms ease,border-color 160ms ease,transform 160ms ease}
+.nav-item:hover{border-color:color-mix(in srgb,var(--accent) 18%,transparent);background:color-mix(in srgb,var(--accent-soft) 68%,transparent);color:var(--text-primary);transform:translateX(2px)}
+.nav-item-active{border-color:color-mix(in srgb,var(--accent) 22%,transparent);background:var(--sidebar-active-bg);color:var(--sidebar-active-text);box-shadow:inset 3px 0 0 var(--accent),0 5px 16px rgb(2 132 199 / 7%)}
+.sidebar-status{border-color:color-mix(in srgb,var(--border) 82%,transparent);background:color-mix(in srgb,var(--surface-glass) 82%,transparent);box-shadow:inset 0 1px 0 rgb(255 255 255 / 42%)}
+.topbar{border-bottom-color:color-mix(in srgb,var(--border) 78%,transparent);background:var(--surface-glass);backdrop-filter:blur(var(--glass-blur-topbar)) saturate(var(--glass-saturate));-webkit-backdrop-filter:blur(var(--glass-blur-topbar)) saturate(var(--glass-saturate))}
+.breadcrumb-root{color:var(--text-muted);font-weight:500}
+.breadcrumb-current{font-weight:700;letter-spacing:-.02em}
+.icon-button:hover{border-color:color-mix(in srgb,var(--accent) 24%,transparent);background:var(--accent-soft);color:var(--accent)}
+.page-heading h1,.workspace-heading h1{letter-spacing:-.045em}
+.eyebrow{font-size:11px;font-weight:800;letter-spacing:.13em}
+.market-card,.workspace-panel,.trends-panel{border-color:color-mix(in srgb,var(--border) 88%,transparent);background:var(--surface-glass);box-shadow:var(--shadow-glass);backdrop-filter:blur(var(--glass-blur-card)) saturate(1.15);-webkit-backdrop-filter:blur(var(--glass-blur-card)) saturate(1.15)}
+.market-card:hover,.workspace-panel:hover,.trends-panel:hover{border-color:color-mix(in srgb,var(--accent) 24%,var(--border));box-shadow:var(--shadow-glass),0 0 0 1px color-mix(in srgb,var(--accent) 7%,transparent)}
+.market-value-placeholder{font-variant-numeric:tabular-nums;letter-spacing:-.055em}
+.hot-news-banner{border-color:color-mix(in srgb,var(--accent) 18%,var(--border));background:radial-gradient(ellipse at 90% 0%,color-mix(in srgb,var(--amber) 14%,transparent),transparent 38%),radial-gradient(ellipse at 70% 100%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 45%),var(--surface-glass);box-shadow:var(--shadow-glass)}
+.hot-news-label{color:var(--amber-strong)}
+[data-theme="dark"] .hot-news-label{color:var(--amber)}
+.watchlist-add-button,.watchlist-submit,.send-button,.reset-confirm-button{border-color:transparent;background:var(--gradient-cta);box-shadow:0 7px 18px rgb(2 132 199 / 18%),inset 0 1px 0 rgb(255 255 255 / 22%);transition:transform 150ms ease,box-shadow 150ms ease,filter 150ms ease}
+.watchlist-add-button:hover,.watchlist-submit:hover,.send-button:hover:not(:disabled),.reset-confirm-button:hover:not(:disabled){filter:saturate(1.12) brightness(1.04);transform:translateY(-1px);box-shadow:0 10px 24px rgb(2 132 199 / 22%),inset 0 1px 0 rgb(255 255 255 / 24%)}
+button:disabled{cursor:not-allowed}
+input,textarea,select{accent-color:var(--accent)}
+input:focus,textarea:focus,select:focus{border-color:var(--accent)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
+@supports not (backdrop-filter:blur(1px)){.sidebar,.topbar,.market-card,.workspace-panel,.trends-panel{background:var(--surface-elevated)}}
+@media(max-width:760px){.sidebar{backdrop-filter:blur(10px) saturate(1.15);-webkit-backdrop-filter:blur(10px) saturate(1.15)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
+
+.brand-name { gap: 4px; font-size: 15px; letter-spacing: -0.045em; }
+.brand-analytics {
+  background: var(--gradient-brand);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  font-weight: 750;
+  letter-spacing: -0.05em;
+}
+:is(.analyze-sidebar,.artifact-panel,.documents-agent-panel,.reports-agent-panel) {
+  background: var(--surface-glass);
+  border-color: color-mix(in srgb,var(--border) 86%,transparent);
+  box-shadow: var(--shadow-glass);
+  backdrop-filter: blur(var(--glass-blur-card)) saturate(1.15);
+  -webkit-backdrop-filter: blur(var(--glass-blur-card)) saturate(1.15);
+}
+:is(.analyze-header,.anomaly-header,.documents-header,.reports-header) {
+  background: color-mix(in srgb,var(--surface-glass) 88%,transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+:is(.analyze-composer,.anomaly-composer,.document-chat-composer,.report-chat-composer) {
+  border-color: color-mix(in srgb,var(--accent) 20%,var(--border));
+  box-shadow: var(--shadow-glass);
+}
+:is(.documents-upload-button,.confirmation-approve,.anomaly-send-button) {
+  background: var(--gradient-cta);
+  border-color: transparent;
+  box-shadow: 0 7px 18px rgb(2 132 199 / 16%);
+}

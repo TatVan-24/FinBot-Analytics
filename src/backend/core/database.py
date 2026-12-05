@@ -420,6 +420,171 @@ def init_db() -> None:
                 VALUES (6, datetime('now'))
             """)
 
+        # Migration v7: introduce Knowledge Ingestion and Analysis data model.
+        migration_v7 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 7"
+        ).fetchone()
+
+        if migration_v7 is None:
+            # Parent composite keys enforce ownership consistency.
+            db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner
+                ON documents(id, owner_id)
+            """)
+
+            # 1. Datasets: structured data extracted from Documents.
+            db.execute("""
+                CREATE TABLE datasets (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    schema_json TEXT NOT NULL DEFAULT '{}',
+                    row_count INTEGER NOT NULL DEFAULT 0
+                        CHECK (row_count >= 0),
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    data_storage_key TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+
+                    UNIQUE (id, owner_id),
+
+                    FOREIGN KEY (document_id, owner_id)
+                        REFERENCES documents(id, owner_id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_datasets_owner_created
+                ON datasets(owner_id, created_at DESC)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_datasets_document
+                ON datasets(document_id)
+            """)
+
+            # 2. Ingestion Jobs: track individual processing tasks.
+            db.execute("""
+                CREATE TABLE ingestion_jobs (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    job_type TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued'
+                        CHECK (
+                            status IN (
+                                'queued',
+                                'running',
+                                'succeeded',
+                                'failed'
+                            )
+                        ),
+                    attempt INTEGER NOT NULL DEFAULT 0
+                        CHECK (attempt >= 0),
+                    error_message TEXT,
+                    started_at TEXT,
+                    completed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+
+                    FOREIGN KEY (document_id, owner_id)
+                        REFERENCES documents(id, owner_id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_jobs_owner_status
+                ON ingestion_jobs(owner_id, status)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_jobs_document
+                ON ingestion_jobs(document_id)
+            """)
+
+            # 3. Chunks: extracted content and citation metadata.
+            db.execute("""
+                CREATE TABLE chunks (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL
+                        CHECK (chunk_index >= 0),
+                    content TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    token_count INTEGER
+                        CHECK (token_count IS NULL OR token_count >= 0),
+                    created_at TEXT NOT NULL,
+
+                    UNIQUE (document_id, chunk_index),
+
+                    FOREIGN KEY (document_id, owner_id)
+                        REFERENCES documents(id, owner_id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_chunks_document
+                ON chunks(document_id, chunk_index)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_chunks_owner
+                ON chunks(owner_id)
+            """)
+
+            # 4. Analysis Runs: persist model execution history.
+            db.execute("""
+                CREATE TABLE analysis_runs (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    dataset_id TEXT NOT NULL,
+                    analysis_type TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    model_version TEXT,
+                    parameters_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (
+                            status IN (
+                                'pending',
+                                'running',
+                                'completed',
+                                'failed'
+                            )
+                        ),
+                    result_json TEXT,
+                    result_storage_key TEXT,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+
+                    FOREIGN KEY (dataset_id, owner_id)
+                        REFERENCES datasets(id, owner_id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_analysis_runs_owner_created
+                ON analysis_runs(owner_id, created_at DESC)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_analysis_runs_dataset
+                ON analysis_runs(dataset_id, created_at DESC)
+            """)
+
+            # Record migration only after all operations succeed.
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (7, datetime('now'))
+            """)
+
         # Schema migrations
         db.execute("""
             INSERT OR IGNORE INTO schema_migrations (version, applied_at)

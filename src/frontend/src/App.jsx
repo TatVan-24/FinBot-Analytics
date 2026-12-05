@@ -93,10 +93,10 @@ function Sidebar({ activePage, onNavigate, isOpen, onClose }) {
 
       <aside className={`sidebar ${isOpen ? "sidebar-open" : ""}`}>
         <div className="sidebar-brand">
-          <div className="brand-mark">F</div>
+          <div className="brand-mark" aria-hidden="true"><span>F</span><span>B</span></div>
           <div className="brand-copy">
-            <span className="brand-name">Financial Analysis</span>
-            <span className="brand-caption">Intelligence Platform</span>
+            <span className="brand-name" aria-label="FinBot Analytics"><span className="brand-fin">Fin</span><span className="brand-bot">Bot</span><span className="brand-analytics">Analytics</span></span>
+            <span className="brand-caption">Financial Intelligence</span>
           </div>
           <button
             className="icon-button sidebar-close"
@@ -188,7 +188,7 @@ function PagePlaceholder({ page }) {
     workspace:
       "Monitor financial markets, track assets, and explore market information.",
     analyze:
-      "Research financial topics and work with the Financial Research Agent.",
+      "Research financial topics and work with the FinBot Research Agent.",
     anomaly:
       "Upload financial datasets and detect unusual patterns in your data.",
     reports:
@@ -201,7 +201,7 @@ function PagePlaceholder({ page }) {
     <section className="page-content">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">FINANCIAL ANALYSIS PLATFORM</div>
+          <div className="eyebrow">FINBOT ANALYTICS PLATFORM</div>
           <h1>{page.label}</h1>
           <p>{descriptions[page.id]}</p>
         </div>
@@ -225,12 +225,12 @@ export default function App() {
   const [activePage, setActivePage] = useState("workspace");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem("financial-analysis-theme") || "light";
+    return localStorage.getItem("finbot-analytics-theme") || localStorage.getItem("financial-analysis-theme") || "light";
   });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("financial-analysis-theme", theme);
+    localStorage.setItem("finbot-analytics-theme", theme);
   }, [theme]);
 
   const currentPage =

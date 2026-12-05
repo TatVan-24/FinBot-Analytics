@@ -42,7 +42,7 @@ function Message({ message }) {
         <div className={`analyze-message ${isUser ? "user-message" : "assistant-message"}`}>
             {!isUser && <div className="message-avatar"><Icon name="bot" size={17} /></div>}
             <div className="message-content">
-                {!isUser && <div className="message-author">Financial Research Agent</div>}
+                {!isUser && <div className="message-author">FinBot Research Agent</div>}
                 <div className="message-bubble">{message.content}</div>
                 {message.fileNames?.length > 0 && <div className="message-attachment"><Icon name="file" size={15} /><span>{message.fileNames.join(", ")}</span></div>}
                 <div className="message-timestamp">{new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
@@ -202,7 +202,7 @@ export default function Analyze() {
             <section className="analyze-chat">
                 <header className="analyze-header">
                     <div>
-                        <h1>Financial Research Agent</h1>
+                        <h1>FinBot Research Agent</h1>
                         <p>One continuous conversation · Full message history is preserved</p>
                     </div>
                     <div className="agent-status"><span className="status-dot" />{backendStatus}</div>
