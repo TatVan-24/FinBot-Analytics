@@ -29,9 +29,17 @@ function Icon({ name, size = 17 }) {
   };
 
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24"
-      fill="none" stroke="currentColor" strokeWidth="1.8"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       {paths[name]}
     </svg>
   );
@@ -42,7 +50,10 @@ function ReportPreview({ report, onClose }) {
 
   return (
     <div className="report-modal-backdrop" onMouseDown={onClose}>
-      <section className="report-preview-modal" onMouseDown={(event) => event.stopPropagation()}>
+      <section
+        className="report-preview-modal"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
         <header className="report-preview-header">
           <div>
             <span>REPORT PREVIEW</span>
@@ -52,6 +63,7 @@ function ReportPreview({ report, onClose }) {
             <Icon name="close" />
           </button>
         </header>
+
         <iframe title={report.title} srcDoc={report.html} />
       </section>
     </div>
@@ -72,6 +84,7 @@ export default function Reports() {
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
 
+  // Load available categories from backend.
   useEffect(() => {
     let active = true;
 
@@ -87,7 +100,7 @@ export default function Reports() {
 
         setCategory((current) =>
           current !== "All categories" &&
-            !availableCategories.includes(current)
+          !availableCategories.includes(current)
             ? "All categories"
             : current
         );
@@ -101,257 +114,317 @@ export default function Reports() {
     return () => {
       active = false;
     };
-  };
+  }, []);
 
-  async function loadReports() {
-    setIsLoading(true);
-    setLoadError("");
+  // Reload reports whenever filters change.
+  useEffect(() => {
+    let active = true;
+
+    async function loadReports() {
+      setIsLoading(true);
+      setLoadError("");
+
+      try {
+        const result = await getReports({
+          search,
+          category,
+          status: status === "All statuses" ? "" : status,
+          type: activeTab,
+        });
+
+        if (active) {
+          setReports((result.items || []).map(normalizeReport));
+        }
+      } catch (error) {
+        if (active) {
+          setLoadError(error.message);
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadReports();
+
+    return () => {
+      active = false;
+    };
+  }, [search, category, status, activeTab]);
+
+  async function downloadReport(report) {
+    const blob = new Blob([report.html], {
+      type: "text/html;charset=utf-8",
+    });
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = `${report.title.replace(/[^a-z0-9-_]/gi, "_")}.html`;
+    link.click();
+
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleDeleteReport(reportId) {
+    setActionError("");
 
     try {
-      const result = await getReports({
-        search,
-        category,
-        status: status === "All statuses" ? "" : status,
-        type: activeTab,
-      });
+      await deleteReportApi(reportId);
 
-      if (active) {
-        setReports(result.items.map(normalizeReport));
+      setReports((current) =>
+        current.filter((report) => report.id !== reportId)
+      );
+
+      if (selectedReport?.id === reportId) {
+        setSelectedReport(null);
       }
+
+      // Refresh categories in case the deleted artifact
+      // was the only artifact belonging to its category.
+      const result = await getReportCategories();
+      const availableCategories = result.items || [];
+
+      setCategories(["All categories", ...availableCategories]);
+
+      setCategory((current) =>
+        current !== "All categories" &&
+        !availableCategories.includes(current)
+          ? "All categories"
+          : current
+      );
     } catch (error) {
-      if (active) setLoadError(error.message);
-    } finally {
-      if (active) setIsLoading(false);
+      setActionError(error.message);
     }
   }
 
-  loadReports();
+  function handleChatSubmit(event) {
+    event.preventDefault();
 
-  return () => {
-    active = false;
-  };
-}, [search, category, status, activeTab]);
+    if (!chatPrompt.trim()) return;
 
-async function downloadReport(report) {
-  const blob = new Blob([report.html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
+    setChatNotice(
+      `Request prepared for Agent: "${chatPrompt.trim()}". Agent integration is not connected yet.`
+    );
 
-  link.href = url;
-  link.download = `${report.title.replace(/[^a-z0-9-_]/gi, "_")}.html`;
-  link.click();
-
-  URL.revokeObjectURL(url);
-}
-
-async function handleDeleteReport(reportId) {
-  setActionError("");
-
-  try {
-    await deleteReportApi(reportId);
-    setReports((current) => current.filter((report) => report.id !== reportId));
-
-    if (selectedReport?.id === reportId) {
-      setSelectedReport(null);
-    }
-  } catch (error) {
-    setActionError(error.message);
+    setChatPrompt("");
   }
-}
 
-function handleChatSubmit(event) {
-  event.preventDefault();
-  if (!chatPrompt.trim()) return;
-
-  setChatNotice(
-    `Request prepared for Agent: "${chatPrompt.trim()}". Agent integration is not connected yet.`
-  );
-  setChatPrompt("");
-}
-
-return (
-  <div className="reports-page">
-    <header className="reports-header">
-      <div>
-        <h1>Reports</h1>
-        <p>Manage, review and export your financial research reports</p>
-      </div>
-      <span className="reports-local-status">Backend connected</span>
-    </header>
-
-    <div className="reports-content">
-      <section className="reports-main">
-        <div className="reports-toolbar">
-          <div className="reports-search">
-            <Icon name="search" size={17} />
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder={`Search ${activeTab === "NOTE" ? "notes" : "reports"}...`}
-            />
-          </div>
-
-          <select
-            value={category}
-            onChange={(event) => setCategory(event.target.value)}
-          >
-            {categories.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
-            ))}
-          </select>
-
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option>All statuses</option>
-            <option>Completed</option>
-            <option>Draft</option>
-          </select>
+  return (
+    <div className="reports-page">
+      <header className="reports-header">
+        <div>
+          <h1>Reports</h1>
+          <p>Manage, review and export your financial research reports</p>
         </div>
+        <span className="reports-local-status">Backend connected</span>
+      </header>
 
-        <div className="reports-tabs" role="tablist" aria-label="Content type">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "NOTE"}
-            className={activeTab === "NOTE" ? "active" : ""}
-            onClick={() => setActiveTab("NOTE")}
-          >
-            Notes
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "REPORT"}
-            className={activeTab === "REPORT" ? "active" : ""}
-            onClick={() => setActiveTab("REPORT")}
-          >
-            Reports
-          </button>
-        </div>
-
-        <div className="reports-list-heading">
-          <div>
-            <h2>{activeTab === "NOTE" ? "Your notes" : "Your reports"}</h2>
-            <p>
-              {reports.length} {activeTab === "NOTE" ? "notes" : "reports"} found
-            </p>
-          </div>
-        </div>
-
-        {actionError && <p role="alert">{actionError}</p>}
-
-        <div className="reports-list">
-          {isLoading ? (
-            <div className="reports-empty">
-              <strong>Loading reports...</strong>
+      <div className="reports-content">
+        <section className="reports-main">
+          <div className="reports-toolbar">
+            <div className="reports-search">
+              <Icon name="search" size={17} />
+              <input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={`Search ${activeTab === "NOTE" ? "notes" : "reports"}...`}
+              />
             </div>
-          ) : loadError ? (
-            <div className="reports-empty">
-              <strong>Could not load reports</strong>
-              <p>{loadError}</p>
-            </div>
-          ) : reports.length === 0 ? (
-            <div className="reports-empty">
-              <Icon name="file" size={27} />
-              <strong>
-                No {activeTab === "NOTE" ? "notes" : "reports"} found
-              </strong>
-              <p>Try changing your search or filters.</p>
-            </div>
-          ) : (
-            reports.map((report) => (
-              <article className="report-card" key={report.id}>
-                <div className="report-card-icon">
-                  <Icon name="file" size={20} />
-                </div>
 
-                <div className="report-card-info">
-                  <div className="report-title-row">
-                    <h3>{report.title}</h3>
-                    <span className={`report-status ${report.status.toLowerCase()}`}>
-                      {report.status}
-                    </span>
-                  </div>
-                  <p>{report.summary}</p>
-                  <div className="report-metadata">
-                    <span>{report.id}</span>
-                    <span>{report.category}</span>
-                    <span>{report.updatedAt}</span>
-                  </div>
-                </div>
-
-                <div className="report-actions">
-                  <button title="Preview" onClick={() => setSelectedReport(report)}>
-                    <Icon name="eye" />
-                  </button>
-                  <button title="Download HTML" onClick={() => downloadReport(report)}>
-                    <Icon name="download" />
-                  </button>
-                  <button title="Delete" onClick={() => handleDeleteReport(report.id)}>
-                    <Icon name="trash" />
-                  </button>
-                </div>
-              </article>
-            ))
-          )}
-        </div>
-      </section>
-
-      <aside className="reports-agent-panel">
-        <div className="reports-agent-heading">
-          <div className="reports-agent-icon"><Icon name="bot" size={19} /></div>
-          <div>
-            <h2>Report Assistant</h2>
-            <p>Manage reports with natural language</p>
-          </div>
-        </div>
-
-        <div className="reports-agent-body">
-          <div className="reports-agent-welcome">
-            <strong>What would you like to do?</strong>
-            <p>Ask the Agent to update, explain or manage your reports.</p>
-          </div>
-
-          {[
-            "Summarize my latest report",
-            "Update the selected report",
-            "Find reports about gold",
-          ].map((suggestion) => (
-            <button
-              className="report-chat-suggestion"
-              key={suggestion}
-              onClick={() => setChatPrompt(suggestion)}
+            <select
+              value={category}
+              onChange={(event) => setCategory(event.target.value)}
             >
-              {suggestion}
+              {categories.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option>All statuses</option>
+              <option>Completed</option>
+              <option>Draft</option>
+            </select>
+          </div>
+
+          <div className="reports-tabs" role="tablist" aria-label="Content type">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "NOTE"}
+              className={activeTab === "NOTE" ? "active" : ""}
+              onClick={() => setActiveTab("NOTE")}
+            >
+              Notes
             </button>
-          ))}
 
-          {chatNotice && <div className="report-chat-notice">{chatNotice}</div>}
-        </div>
-
-        <form className="report-chat-composer" onSubmit={handleChatSubmit}>
-          <textarea
-            value={chatPrompt}
-            onChange={(event) => setChatPrompt(event.target.value)}
-            placeholder="Ask about your reports..."
-            rows={3}
-          />
-          <div>
-            <span>Agent integration pending</span>
-            <button type="submit" disabled={!chatPrompt.trim()} aria-label="Send request">
-              <Icon name="send" size={16} />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "REPORT"}
+              className={activeTab === "REPORT" ? "active" : ""}
+              onClick={() => setActiveTab("REPORT")}
+            >
+              Reports
             </button>
           </div>
-        </form>
-      </aside>
-    </div>
 
-    <ReportPreview
-      report={selectedReport}
-      onClose={() => setSelectedReport(null)}
-    />
-  </div>
-);
+          <div className="reports-list-heading">
+            <div>
+              <h2>{activeTab === "NOTE" ? "Your notes" : "Your reports"}</h2>
+              <p>
+                {reports.length} {activeTab === "NOTE" ? "notes" : "reports"} found
+              </p>
+            </div>
+          </div>
+
+          {actionError && <p role="alert">{actionError}</p>}
+
+          <div className="reports-list">
+            {isLoading ? (
+              <div className="reports-empty">
+                <strong>Loading reports...</strong>
+              </div>
+            ) : loadError ? (
+              <div className="reports-empty">
+                <strong>Could not load reports</strong>
+                <p>{loadError}</p>
+              </div>
+            ) : reports.length === 0 ? (
+              <div className="reports-empty">
+                <Icon name="file" size={27} />
+                <strong>
+                  No {activeTab === "NOTE" ? "notes" : "reports"} found
+                </strong>
+                <p>Try changing your search or filters.</p>
+              </div>
+            ) : (
+              reports.map((report) => (
+                <article className="report-card" key={report.id}>
+                  <div className="report-card-icon">
+                    <Icon name="file" size={20} />
+                  </div>
+
+                  <div className="report-card-info">
+                    <div className="report-title-row">
+                      <h3>{report.title}</h3>
+                      <span
+                        className={`report-status ${report.status.toLowerCase()}`}
+                      >
+                        {report.status}
+                      </span>
+                    </div>
+
+                    <p>{report.summary}</p>
+
+                    <div className="report-metadata">
+                      <span>{report.id}</span>
+                      <span>{report.category}</span>
+                      <span>{report.updatedAt}</span>
+                    </div>
+                  </div>
+
+                  <div className="report-actions">
+                    <button
+                      title="Preview"
+                      onClick={() => setSelectedReport(report)}
+                    >
+                      <Icon name="eye" />
+                    </button>
+
+                    <button
+                      title="Download HTML"
+                      onClick={() => downloadReport(report)}
+                    >
+                      <Icon name="download" />
+                    </button>
+
+                    <button
+                      title="Delete"
+                      onClick={() => handleDeleteReport(report.id)}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                </article>
+              ))
+            )}
+          </div>
+        </section>
+
+        <aside className="reports-agent-panel">
+          <div className="reports-agent-heading">
+            <div className="reports-agent-icon">
+              <Icon name="bot" size={19} />
+            </div>
+            <div>
+              <h2>Report Assistant</h2>
+              <p>Manage reports with natural language</p>
+            </div>
+          </div>
+
+          <div className="reports-agent-body">
+            <div className="reports-agent-welcome">
+              <strong>What would you like to do?</strong>
+              <p>Ask the Agent to update, explain or manage your reports.</p>
+            </div>
+
+            {[
+              "Summarize my latest report",
+              "Update the selected report",
+              "Find reports about gold",
+            ].map((suggestion) => (
+              <button
+                className="report-chat-suggestion"
+                key={suggestion}
+                onClick={() => setChatPrompt(suggestion)}
+              >
+                {suggestion}
+              </button>
+            ))}
+
+            {chatNotice && (
+              <div className="report-chat-notice">{chatNotice}</div>
+            )}
+          </div>
+
+          <form
+            className="report-chat-composer"
+            onSubmit={handleChatSubmit}
+          >
+            <textarea
+              value={chatPrompt}
+              onChange={(event) => setChatPrompt(event.target.value)}
+              placeholder="Ask about your reports..."
+              rows={3}
+            />
+
+            <div>
+              <span>Agent integration pending</span>
+              <button
+                type="submit"
+                disabled={!chatPrompt.trim()}
+                aria-label="Send request"
+              >
+                <Icon name="send" size={16} />
+              </button>
+            </div>
+          </form>
+        </aside>
+      </div>
+
+      <ReportPreview
+        report={selectedReport}
+        onClose={() => setSelectedReport(null)}
+      />
+    </div>
+  );
 }
