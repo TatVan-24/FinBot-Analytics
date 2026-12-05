@@ -5,6 +5,7 @@ import {
   deleteDocument as deleteDocumentApi,
 } from "../../services/api";
 import "./Documents.css";
+import { APP_ENV_LABEL } from "../../services/api";
 
 function mapDocument(document) {
   return {
@@ -219,7 +220,7 @@ export default function Documents() {
           <h1>Documents</h1>
           <p>Manage the knowledge sources used across your workspace</p>
         </div>
-        <span className="documents-local-status">Local UI · Demo data</span>
+        <span className="documents-local-status">{APP_ENV_LABEL} environment</span>
       </header>
 
       <div className="documents-content">

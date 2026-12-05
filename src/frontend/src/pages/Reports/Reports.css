@@ -491,3 +491,34 @@
     padding: 10px;
   }
 }
+
+.reports-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.reports-tabs button {
+  padding: 8px 15px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.reports-tabs button:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.reports-tabs button.active {
+  border-color: var(--border);
+  background: var(--surface-elevated);
+  color: var(--accent);
+  font-weight: 650;
+}

@@ -1,153 +1,100 @@
-# Environment variables and secrets
+# ==========================================
+# 1. ENVIRONMENT VARIABLES & SECRETS
+# ==========================================
 .env
 .env.*
 !.env.example
 *.pem
 *.key
-*.p12
-*.pfx
-secrets/
+*.crt
 
-# Python virtual environments
-.venv/
-venv/
-env/
-
-# Python caches, tests, coverage and packaging
+# ==========================================
+# 2. PYTHON & FASTAPI (BACKEND)
+# ==========================================
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Testing, Coverage & Linter Cache
 .pytest_cache/
+.coverage
+htmlcov/
 .mypy_cache/
 .ruff_cache/
-.pyright/
-.coverage
-.coverage.*
-htmlcov/
-coverage.xml
-*.egg-info/
-.eggs/
-build/
-dist/
 
-# Local runtime data
-_data/
-uploads/
+# Local SQLite / Storage (tránh đẩy dữ liệu test lên Git)
 *.db
-*.db-journal
 *.sqlite
 *.sqlite3
-*.log
-logs/
+src/backend/data/
+src/backend/storage/
+!src/backend/data/.gitkeep
+!src/backend/storage/.gitkeep
 
-# Local RAG artifacts and model weights
-vector_store/
-vector_index/
-models/
-checkpoints/
-*.faiss
-*.index
-*.gguf
-*.safetensors
-*.onnx
+# Build & Distribution
+build/
+dist/
+*.egg-info/
 
-# Private evaluation inputs and per-run artifacts
-evaluation/corpus/manifest.local.jsonl
-evaluation/runs/*.jsonl
-!evaluation/runs/.gitkeep
-evaluation/results/*.jsonl
-
-# Node/frontend artifacts
+# ==========================================
+# 3. REACT / NODE.JS (FRONTEND)
+# ==========================================
 node_modules/
-.vite/
+dist/
+dist-ssr/
+build/
 .next/
-out/
+.vite/
+*.local
+
+# Logs
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# AWS CDK, SAM and serverless artifacts
-cdk.out/
-.aws-sam/
-.serverless/
-samconfig.toml
-
-# Terraform state and local configuration
-.terraform/
+# ==========================================
+# 4. TERRAFORM (INFRASTRUCTURE)
+# ==========================================
+**/.terraform/*
 *.tfstate
 *.tfstate.*
+crash.log
+crash.*.log
 *.tfvars
 *.tfvars.json
-crash.log
+!*.tfvars.example
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+.terraformrc
+terraform.rc
 
-# Build artifacts
-.build/
-*.zip
-_data/
+# ==========================================
+# 5. DOCKER
+# ==========================================
+docker-compose.override.yml
+docker-compose.override.yaml
+.docker/
+*.tar
+*.tar.gz
 
-# IDE and operating-system files
-.idea/
+# ==========================================
+# 6. IDE, OS & TEMP FILES
+# ==========================================
 .vscode/
-*.code-workspace
+!.vscode/extensions.json
+.idea/
 *.swp
 *.swo
 .DS_Store
 Thumbs.db
-Desktop.ini
-
-# Temporary files
-tmp/
-temp/
-*.tmp
-*.bak
-*.orig
-
-# Private design notes
-idea/
-
-# Legacy XBrain/W7 repository material kept locally for reference
-src/.gitignore
-src/GUIDELINE.md
-src/README.md
-src/starter_apps/
-src/sample_data/
-src/level
-
-evaluation/runs/m2-20260902-034730/
-evaluation/runs/m2-20260902-082320/
-evaluation/runs/m2-20260902-084228/
-evaluation/runs/m2-combined/
-evaluation/raw_pdf/
-evaluation/bundle_pdf_aws/
-
-# Local outputs and temp files
-outputs/
-test.txt
-test2.txt
-
-# Evaluation temp artifacts
-evaluation/results/*_tmp.json
-evaluation/scripts/test_check3_debug.py
-
-scratch/
-# /.github/
-# ./infrastructure/
-.env
-
-# Test/eval artifacts and local test JSONs
-src/tests/eval/
-infrastructure/environments/dev/*.json
-
-# Ignore local eval results in src/tests
-src/tests/eval/
-
-# Local database
-src/backend/data/
-
-# Local uploaded files
-src/backend/storage/uploads/
+*.zip

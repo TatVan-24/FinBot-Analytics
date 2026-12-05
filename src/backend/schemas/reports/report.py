@@ -1,4 +1,6 @@
+
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -9,6 +11,7 @@ class ReportCreateRequest(BaseModel):
     status: str = "draft"
     summary: str = ""
     html: str = ""
+    type: Literal["NOTE", "REPORT"] = "REPORT"
 
 
 class ReportResponse(BaseModel):
@@ -18,6 +21,7 @@ class ReportResponse(BaseModel):
     status: str
     summary: str
     html: str
+    type: Literal["NOTE", "REPORT"]
     created_at: datetime
     updated_at: datetime
 

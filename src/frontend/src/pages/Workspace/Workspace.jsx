@@ -10,26 +10,26 @@ import {
   getHotNews,
 } from "../../services/api";
 
-const MARKET_CATEGORIES = [
-  {
-    id: "gold",
-    name: "Gold",
-    symbol: "XAU",
-    description: "Gold market",
-  },
-  {
-    id: "stocks",
-    name: "Stock Market",
-    symbol: "STOCKS",
-    description: "Global stock indices",
-  },
-  {
-    id: "crypto",
-    name: "Cryptocurrency",
-    symbol: "CRYPTO",
-    description: "Digital asset market",
-  },
-];
+// const MARKET_CATEGORIES = [
+//   {
+//     id: "gold",
+//     name: "Gold",
+//     symbol: "XAU",
+//     description: "Gold market",
+//   },
+//   {
+//     id: "stocks",
+//     name: "Stock Market",
+//     symbol: "STOCKS",
+//     description: "Global stock indices",
+//   },
+//   {
+//     id: "crypto",
+//     name: "Cryptocurrency",
+//     symbol: "CRYPTO",
+//     description: "Digital asset market",
+//   },
+// ];
 
 function formatPrice(value) {
   if (value == null) return "—";
