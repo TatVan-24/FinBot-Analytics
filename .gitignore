@@ -38,6 +38,10 @@ src/backend/storage/
 !src/backend/data/.gitkeep
 !src/backend/storage/.gitkeep
 
+
+**/test/
+**/tests/
+
 # Build & Distribution
 build/
 dist/
