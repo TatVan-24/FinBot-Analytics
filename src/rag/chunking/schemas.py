@@ -32,8 +32,18 @@ class Chunk:
     chunker_config: dict[str, Any]
 
     def __post_init__(self):
-        if not self.document_id:
-            raise ValueError("document_id cannot be empty.")
+        required_strings = {
+            "schema_version": self.schema_version,
+            "chunk_id": self.chunk_id,
+            "document_id": self.document_id,
+            "text": self.text,
+            "source_type": self.source_type,
+            "chunker_strategy": self.chunker_strategy,
+        }
+
+        for field_name, value in required_strings.items():
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} cannot be empty.")
 
         if self.chunk_index < 1:
             raise ValueError("chunk_index must start from 1.")
@@ -50,11 +60,38 @@ class Chunk:
         if not self.source_block_ids:
             raise ValueError("source_block_ids cannot be empty.")
 
-        if any(not block_id for block_id in self.source_block_ids):
-            raise ValueError("source_block_ids contains an empty ID.")
+        if any(
+            not isinstance(block_id, str) or not block_id.strip()
+            for block_id in self.source_block_ids
+        ):
+            raise ValueError("source_block_ids contains an invalid ID.")
 
-        if any(page < 1 for page in self.page_numbers):
-            raise ValueError("page_numbers must be positive.")
+        if any(
+            not isinstance(page, int) or isinstance(page, bool) or page < 1
+            for page in self.page_numbers
+        ):
+            raise ValueError("page_numbers must contain positive integers.")
+
+        if not isinstance(self.heading_context, list):
+            raise TypeError("heading_context must be a list.")
+
+        if any(
+            not isinstance(heading, str) or not heading.strip()
+            for heading in self.heading_context
+        ):
+            raise ValueError("heading_context contains an invalid heading.")
+
+        if not isinstance(self.block_types, list) or not self.block_types:
+            raise ValueError("block_types must be a non-empty list.")
+
+        if any(
+            not isinstance(block_type, str) or not block_type.strip()
+            for block_type in self.block_types
+        ):
+            raise ValueError("block_types contains an invalid value.")
+
+        if not isinstance(self.chunker_config, dict):
+            raise TypeError("chunker_config must be a dictionary.")
 
         expected_id = generate_chunk_id(
             self.document_id,
@@ -63,4 +100,6 @@ class Chunk:
         )
 
         if self.chunk_id != expected_id:
-            raise ValueError("chunk_id does not match deterministic identity.")
+            raise ValueError(
+                "chunk_id does not match deterministic identity."
+            )
