@@ -1,6 +1,16 @@
+
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 from core.database import get_db
+
+
+@dataclass(frozen=True)
+class ChunkLookupResult:
+    chunks: list[dict[str, Any]]
+    missing_ids: list[str]
+    ownership_mismatch_ids: list[str]
+    document_relationship_mismatch_ids: list[str]
 
 
 class ChunkRepository:
@@ -75,21 +85,28 @@ class ChunkRepository:
 
             return cursor.rowcount
 
-    def get_by_ids(
+    def lookup_by_ids(
         self,
         chunk_ids: Sequence[str],
         owner_id: str,
-    ) -> list[dict[str, Any]]:
-        """Get chunks by IDs while enforcing document ownership."""
+    ) -> ChunkLookupResult:
+        """Look up chunks and classify IDs that cannot be hydrated."""
 
         ordered_ids = list(dict.fromkeys(chunk_ids))
 
         if not ordered_ids:
-            return []
+            return ChunkLookupResult(
+                chunks=[],
+                missing_ids=[],
+                ownership_mismatch_ids=[],
+                document_relationship_mismatch_ids=[],
+            )
 
-        rows_by_id: dict[str, dict[str, Any]] = {}
+        chunks_by_id: dict[str, dict[str, Any]] = {}
+        missing_ids: list[str] = []
+        ownership_mismatch_ids: list[str] = []
+        document_relationship_mismatch_ids: list[str] = []
 
-        # Stay below SQLite's common 999 bind-parameter limit.
         batch_size = 900
 
         with get_db() as db:
@@ -99,24 +116,72 @@ class ChunkRepository:
 
                 rows = db.execute(
                     f"""
-                    SELECT c.*
+                    SELECT
+                        c.*,
+                        d.id AS matched_document_id,
+                        d.owner_id AS document_owner_id
                     FROM chunks AS c
-                    INNER JOIN documents AS d
+                    LEFT JOIN documents AS d
                         ON d.id = c.document_id
                         AND d.owner_id = c.owner_id
-                    WHERE c.owner_id = ?
-                        AND d.owner_id = ?
-                        AND c.id IN ({placeholders})
+                    WHERE c.id IN ({placeholders})
                     """,
-                    [owner_id, owner_id, *batch],
+                    batch,
                 ).fetchall()
 
                 for row in rows:
-                    rows_by_id[row["id"]] = dict(row)
+                    chunk_id = row["id"]
 
-        # Preserve Retrieval's ranking order.
-        return [
-            rows_by_id[chunk_id]
+                    if row["owner_id"] != owner_id:
+                        ownership_mismatch_ids.append(chunk_id)
+                        continue
+
+                    if (
+                        row["matched_document_id"] is None
+                        or row["document_owner_id"] != owner_id
+                    ):
+                        document_relationship_mismatch_ids.append(
+                            chunk_id
+                        )
+                        continue
+
+                    chunk = dict(row)
+                    chunk.pop("matched_document_id")
+                    chunk.pop("document_owner_id")
+
+                    chunks_by_id[chunk_id] = chunk
+
+        found_ids = (
+            set(chunks_by_id)
+            | set(ownership_mismatch_ids)
+            | set(document_relationship_mismatch_ids)
+        )
+
+        missing_ids = [
+            chunk_id
             for chunk_id in ordered_ids
-            if chunk_id in rows_by_id
+            if chunk_id not in found_ids
         ]
+
+        return ChunkLookupResult(
+            chunks=[
+                chunks_by_id[chunk_id]
+                for chunk_id in ordered_ids
+                if chunk_id in chunks_by_id
+            ],
+            missing_ids=missing_ids,
+            ownership_mismatch_ids=ownership_mismatch_ids,
+            document_relationship_mismatch_ids=(
+                document_relationship_mismatch_ids
+            ),
+        )
+
+    def get_by_ids(
+        self,
+        chunk_ids: Sequence[str],
+        owner_id: str,
+    ) -> list[dict[str, Any]]:
+        """Backward-compatible owner-scoped chunk lookup."""
+
+        result = self.lookup_by_ids(chunk_ids, owner_id)
+        return result.chunks
