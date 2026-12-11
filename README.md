@@ -99,7 +99,7 @@ Xây dựng một nền tảng research agent hoàn chỉnh trong **8 tuần** (
 ---
 
 ## 🏗 Architecture
-
+```
 Financial Analysis/
 ├── architecture
 ├── backup_before_finbot_ui
@@ -257,3 +257,4 @@ Financial Analysis/
 ├── financial-analysis-single-conversation-reset-context.zip
 ├── FinBot_Analytics_Aurora_Glass_v1.zip
 └── README.md
+```
