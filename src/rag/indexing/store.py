@@ -1,4 +1,6 @@
+
 import json
+import math
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6,8 +8,6 @@ from typing import Sequence
 
 from rag.chunking.schemas import Chunk
 from rag.embedding.schemas import EmbeddedChunk
-import math
-
 from rag.retrieval.schemas import RetrievalResult
 
 DEFAULT_INDEX_DB = Path(__file__).resolve().parents[1] / "data" / "index.db"
@@ -25,6 +25,11 @@ class SQLiteIndexStore:
         connection.execute("PRAGMA busy_timeout = 10000")
         return connection
 
+    @staticmethod
+    def _validate_generation_id(generation_id: str) -> None:
+        if not isinstance(generation_id, str) or not generation_id.strip():
+            raise ValueError("generation_id must not be empty")
+
     def initialize(self) -> None:
         connection = self._connect()
         try:
@@ -32,20 +37,39 @@ class SQLiteIndexStore:
 
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS indexed_chunks (
-                    chunk_id TEXT PRIMARY KEY,
+                    generation_id TEXT NOT NULL,
+                    chunk_id TEXT NOT NULL,
                     document_id TEXT NOT NULL,
                     chunk_index INTEGER NOT NULL,
                     vector_json TEXT NOT NULL,
                     model TEXT NOT NULL,
                     dimension INTEGER NOT NULL CHECK (dimension > 0),
                     metadata_json TEXT NOT NULL,
-                    indexed_at TEXT NOT NULL
+                    indexed_at TEXT NOT NULL,
+                    PRIMARY KEY (generation_id, chunk_id)
                 )
             """)
 
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(indexed_chunks)"
+                ).fetchall()
+            }
+
+            if "generation_id" not in columns:
+                raise RuntimeError(
+                    "Legacy index schema detected. "
+                    "Generation-aware index schema is required."
+                )
+
             connection.execute("""
-                CREATE INDEX IF NOT EXISTS idx_indexed_chunks_document
-                ON indexed_chunks(document_id, chunk_index)
+                CREATE INDEX IF NOT EXISTS idx_indexed_chunks_generation_document
+                ON indexed_chunks(
+                    generation_id,
+                    document_id,
+                    chunk_index
+                )
             """)
 
             connection.commit()
@@ -59,7 +83,11 @@ class SQLiteIndexStore:
         self,
         chunks: Sequence[Chunk],
         embedded_chunks: Sequence[EmbeddedChunk],
+        *,
+        generation_id: str,
     ) -> None:
+        self._validate_generation_id(generation_id)
+
         if len(chunks) != len(embedded_chunks):
             raise ValueError("chunk and embedding counts do not match")
 
@@ -87,6 +115,7 @@ class SQLiteIndexStore:
             }
 
             rows.append((
+                generation_id,
                 chunk.chunk_id,
                 chunk.document_id,
                 chunk.chunk_index,
@@ -101,6 +130,7 @@ class SQLiteIndexStore:
         try:
             connection.executemany("""
                 INSERT INTO indexed_chunks (
+                    generation_id,
                     chunk_id,
                     document_id,
                     chunk_index,
@@ -110,8 +140,8 @@ class SQLiteIndexStore:
                     metadata_json,
                     indexed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(chunk_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(generation_id, chunk_id) DO UPDATE SET
                     document_id = excluded.document_id,
                     chunk_index = excluded.chunk_index,
                     vector_json = excluded.vector_json,
@@ -128,15 +158,18 @@ class SQLiteIndexStore:
         finally:
             connection.close()
 
-
     def search(
         self,
         query_vector: Sequence[float],
         document_ids: Sequence[str],
         model: str,
         dimension: int,
+        *,
+        generation_id: str,
         top_k: int = 10,
     ) -> list[RetrievalResult]:
+        self._validate_generation_id(generation_id)
+
         if top_k <= 0:
             raise ValueError("top_k must be positive")
 
@@ -173,7 +206,6 @@ class SQLiteIndexStore:
         if query_norm == 0:
             raise ValueError("query vector must not be zero")
 
-        # Remove duplicate IDs without changing their order.
         unique_document_ids = list(dict.fromkeys(document_ids))
 
         connection = self._connect()
@@ -182,8 +214,7 @@ class SQLiteIndexStore:
         results: list[RetrievalResult] = []
 
         try:
-            # Keep each IN clause below SQLite's commonly used
-            # 999-variable limit. Model and dimension use 2 more.
+            # 900 document IDs + generation/model/dimension = 903 variables.
             batch_size = 900
 
             for start in range(0, len(unique_document_ids), batch_size):
@@ -199,11 +230,17 @@ class SQLiteIndexStore:
                         vector_json,
                         metadata_json
                     FROM indexed_chunks
-                    WHERE document_id IN ({placeholders})
+                    WHERE generation_id = ?
+                      AND document_id IN ({placeholders})
                       AND model = ?
                       AND dimension = ?
                     """,
-                    (*batch_ids, model, dimension),
+                    (
+                        generation_id,
+                        *batch_ids,
+                        model,
+                        dimension,
+                    ),
                 ).fetchall()
 
                 for row in rows:
@@ -254,23 +291,26 @@ class SQLiteIndexStore:
                         )
                     )
 
-            # Stable ordering: score DESC, chunk_id ASC.
             results.sort(key=lambda item: (-item.score, item.chunk_id))
-
             return results[:top_k]
 
         finally:
             connection.close()
 
+    def get(self, generation_id: str, chunk_id: str) -> dict | None:
+        self._validate_generation_id(generation_id)
 
-    def get(self, chunk_id: str) -> dict | None:
         connection = self._connect()
         connection.row_factory = sqlite3.Row
 
         try:
             row = connection.execute(
-                "SELECT * FROM indexed_chunks WHERE chunk_id = ?",
-                (chunk_id,),
+                """
+                SELECT *
+                FROM indexed_chunks
+                WHERE generation_id = ? AND chunk_id = ?
+                """,
+                (generation_id, chunk_id),
             ).fetchone()
 
             if row is None:
@@ -283,11 +323,18 @@ class SQLiteIndexStore:
         finally:
             connection.close()
 
-    def count(self) -> int:
+    def count(self, generation_id: str) -> int:
+        self._validate_generation_id(generation_id)
+
         connection = self._connect()
         try:
             row = connection.execute(
-                "SELECT COUNT(*) FROM indexed_chunks"
+                """
+                SELECT COUNT(*)
+                FROM indexed_chunks
+                WHERE generation_id = ?
+                """,
+                (generation_id,),
             ).fetchone()
             return row[0]
         finally:
