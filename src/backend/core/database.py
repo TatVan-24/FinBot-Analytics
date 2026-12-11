@@ -595,3 +595,75 @@ def init_db() -> None:
             INSERT OR IGNORE INTO schema_migrations (version, applied_at)
             VALUES (2, datetime('now'))
         """)
+
+        # Migration v8: introduce RAG namespace and generation control plane.
+        migration_v8 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 8"
+        ).fetchone()
+
+        if migration_v8 is None:
+            # 1. Logical namespace: Backend owns the active generation pointer.
+            db.execute("""
+                CREATE TABLE rag_namespaces (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    active_generation_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+
+                    FOREIGN KEY (id, active_generation_id)
+                        REFERENCES rag_index_generations(namespace_id, id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            # 2. Generation control-plane metadata.
+            db.execute("""
+                CREATE TABLE rag_index_generations (
+                    id TEXT PRIMARY KEY,
+                    namespace_id TEXT NOT NULL,
+                    status TEXT NOT NULL
+                        CHECK (
+                            status IN (
+                                'building',
+                                'validating',
+                                'ready',
+                                'active',
+                                'retired',
+                                'failed'
+                            )
+                        ),
+                    compatibility_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    activated_at TEXT,
+                    retired_at TEXT,
+
+                    UNIQUE (namespace_id, id),
+
+                    FOREIGN KEY (namespace_id)
+                        REFERENCES rag_namespaces(id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_rag_generations_namespace_status
+                ON rag_index_generations(namespace_id, status)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_rag_generations_namespace_created
+                ON rag_index_generations(namespace_id, created_at DESC)
+            """)
+
+            db.execute("""
+                CREATE UNIQUE INDEX idx_rag_generations_one_active
+                ON rag_index_generations(namespace_id)
+                WHERE status = 'active'
+            """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (8, datetime('now'))
+            """)
