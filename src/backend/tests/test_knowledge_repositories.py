@@ -223,3 +223,179 @@ def test_analysis_run_create_list_and_update(
         owner_id="another-user",
         status="failed",
     ) is False
+
+def test_chunk_get_by_ids_preserves_input_order(
+    repositories, source_document
+):
+    repo = repositories["chunk"]
+    now = datetime.now(timezone.utc).isoformat()
+
+    chunks = [
+        {
+            "id": str(uuid4()),
+            "owner_id": source_document["owner_id"],
+            "document_id": source_document["id"],
+            "chunk_index": index,
+            "content": f"Financial content {index}",
+            "metadata_json": "{}",
+            "token_count": 10,
+            "created_at": now,
+        }
+        for index in range(3)
+    ]
+
+    repo.create_many(chunks)
+
+    result = repo.get_by_ids(
+        chunk_ids=[
+            chunks[2]["id"],
+            chunks[0]["id"],
+            chunks[1]["id"],
+        ],
+        owner_id="test-user",
+    )
+
+    assert [item["id"] for item in result] == [
+        chunks[2]["id"],
+        chunks[0]["id"],
+        chunks[1]["id"],
+    ]
+
+
+def test_chunk_get_by_ids_enforces_owner(
+    repositories, source_document
+):
+    repo = repositories["chunk"]
+    now = datetime.now(timezone.utc).isoformat()
+
+    chunk = {
+        "id": str(uuid4()),
+        "owner_id": source_document["owner_id"],
+        "document_id": source_document["id"],
+        "chunk_index": 0,
+        "content": "Private financial content",
+        "metadata_json": "{}",
+        "token_count": 10,
+        "created_at": now,
+    }
+
+    repo.create_many([chunk])
+
+    result = repo.get_by_ids(
+        chunk_ids=[chunk["id"]],
+        owner_id="another-user",
+    )
+
+    assert result == []
+
+
+def test_chunk_get_by_ids_handles_empty_and_missing_ids(
+    repositories,
+):
+    repo = repositories["chunk"]
+
+    assert repo.get_by_ids([], "test-user") == []
+
+    assert repo.get_by_ids(
+        ["nonexistent-id"],
+        "test-user",
+    ) == []
+
+
+def test_chunk_lookup_by_ids_classifies_results(
+    repositories, source_document
+):
+    repo = repositories["chunk"]
+    document_repo = repositories["document"]
+    now = datetime.now(timezone.utc).isoformat()
+
+    own_chunk = {
+        "id": str(uuid4()),
+        "owner_id": "test-user",
+        "document_id": source_document["id"],
+        "chunk_index": 0,
+        "content": "Own financial content",
+        "metadata_json": "{}",
+        "token_count": 10,
+        "created_at": now,
+    }
+
+    foreign_document = {
+        "id": str(uuid4()),
+        "owner_id": "another-user",
+        "filename": "private.csv",
+        "file_extension": "csv",
+        "content_type": "text/csv",
+        "size_bytes": 1024,
+        "storage_key": f"uploads/{uuid4()}.csv",
+        "status": "uploaded",
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    document_repo.create(foreign_document)
+
+    foreign_chunk = {
+        "id": str(uuid4()),
+        "owner_id": "another-user",
+        "document_id": foreign_document["id"],
+        "chunk_index": 0,
+        "content": "Private financial content",
+        "metadata_json": "{}",
+        "token_count": 10,
+        "created_at": now,
+    }
+
+    repo.create_many([own_chunk])
+    repo.create_many([foreign_chunk])
+
+    missing_id = "nonexistent-chunk"
+
+    result = repo.lookup_by_ids(
+        chunk_ids=[
+            foreign_chunk["id"],
+            missing_id,
+            own_chunk["id"],
+            own_chunk["id"],
+        ],
+        owner_id="test-user",
+    )
+
+    assert [chunk["id"] for chunk in result.chunks] == [
+        own_chunk["id"]
+    ]
+
+    assert result.missing_ids == [missing_id]
+
+    assert result.ownership_mismatch_ids == [
+        foreign_chunk["id"]
+    ]
+
+    assert result.document_relationship_mismatch_ids == []
+
+
+def test_chunk_lookup_by_ids_handles_empty_input(
+    repositories,
+):
+    result = repositories["chunk"].lookup_by_ids(
+        chunk_ids=[],
+        owner_id="test-user",
+    )
+
+    assert result.chunks == []
+    assert result.missing_ids == []
+    assert result.ownership_mismatch_ids == []
+    assert result.document_relationship_mismatch_ids == []
+
+
+def test_chunk_get_by_ids_remains_backward_compatible(
+    repositories,
+):
+    repo = repositories["chunk"]
+
+    assert repo.get_by_ids([], "test-user") == []
+
+    assert repo.get_by_ids(
+        ["nonexistent-id"],
+        "test-user",
+    ) == []
