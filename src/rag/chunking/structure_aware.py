@@ -3,6 +3,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from rag.chunking.config import ChunkingConfig
+from rag.chunking.identity import generate_chunk_id
+from rag.chunking.schemas import Chunk
 from rag.chunking.semantic_splitter import (
     SemanticFragment,
     SemanticSplitter,
@@ -42,27 +44,45 @@ class StructureAwareChunker:
         self.tokenizer = tokenizer
         self.config = config or ChunkingConfig()
 
-    def chunk(
-        self,
-        blocks: list[ParsedBlock],
-    ) -> list[dict[str, Any]]:
+    def chunk(self, blocks: list[ParsedBlock]) -> list[Chunk]:
         if not blocks:
             return []
 
+        document_ids = {block.document_id for block in blocks}
+        schema_versions = {block.schema_version for block in blocks}
+        source_types = {block.source_type for block in blocks}
+
+        if len(document_ids) != 1:
+            raise ValueError("All blocks must belong to the same document.")
+
+        if len(schema_versions) != 1:
+            raise ValueError("All blocks must use the same schema version.")
+
+        if len(source_types) != 1:
+            raise ValueError("All blocks must have the same source_type.")
+
+        document_id = next(iter(document_ids))
+        schema_version = next(iter(schema_versions))
+
         buffer = _ChunkBuffer()
-        output = []
+        output: list[Chunk] = []
 
         for block in sorted(blocks, key=lambda item: item.source_order):
             if block.block_type == "heading":
                 if buffer.has_body:
-                    output.append(self._finalize(buffer))
+                    output.append(
+                        self._finalize(
+                            buffer,
+                            document_id,
+                            schema_version,
+                            len(output) + 1,
+                        )
+                    )
                     buffer.start_next_chunk()
 
                 self._add_heading(buffer, block)
                 continue
 
-            # Semantic splitting uses the global budget.
-            # The complete rendered context is checked later.
             splitter = SemanticSplitter(
                 tokenizer=self.tokenizer,
                 max_tokens=self.config.max_tokens,
@@ -71,10 +91,17 @@ class StructureAwareChunker:
             fragments = splitter.split_atomic(block)
 
             for fragment in fragments:
-                self._add_fragment(buffer, fragment, output)
+                self._add_fragment(buffer, fragment, output, document_id, schema_version)
 
         if not buffer.is_empty and buffer.has_body:
-            output.append(self._finalize(buffer))
+            output.append(
+                self._finalize(
+                    buffer,
+                    document_id,
+                    schema_version,
+                    len(output) + 1,
+                )
+            )
 
         return output
 
@@ -116,7 +143,9 @@ class StructureAwareChunker:
         self,
         buffer: _ChunkBuffer,
         fragment: SemanticFragment,
-        output: list[dict[str, Any]],
+        output: list[Chunk],
+        document_id: str,
+        schema_version: str,
     ):
         pending = [fragment]
 
@@ -144,7 +173,14 @@ class StructureAwareChunker:
             if buffer.has_body:
                 overlap = self._select_overlap(buffer)
 
-                output.append(self._finalize(buffer))
+                output.append(
+                    self._finalize(
+                        buffer,
+                        document_id,
+                        schema_version,
+                        len(output) + 1,
+                    )
+                )
                 buffer.start_next_chunk()
 
                 overlap = self._fit_overlap(
@@ -155,12 +191,9 @@ class StructureAwareChunker:
 
                 buffer.fragments.extend(overlap)
 
-                # Re-evaluate against the new chunk's full context.
                 pending.insert(0, current)
                 continue
 
-            # The fragment cannot fit with the heading context.
-            # Fall back to token-boundary splitting.
             parts = self._split_fragment_for_context(
                 fragment=current,
                 prefix=buffer.fragments,
@@ -192,7 +225,6 @@ class StructureAwareChunker:
             while end > start:
                 text = self.tokenizer.decode(token_ids[start:end])
                 candidate_fragment = replace(fragment, text=text)
-
                 candidate = prefix + [candidate_fragment]
 
                 if (
@@ -225,27 +257,78 @@ class StructureAwareChunker:
             if fragment.text.strip()
         )
 
-    def _finalize(self, buffer: _ChunkBuffer) -> dict[str, Any]:
+    def _get_chunker_config(self) -> dict[str, Any]:
+        config = {
+            "max_tokens": self.config.max_tokens,
+            "overlap_tokens": self.config.overlap_tokens,
+            "strategy": self.config.strategy,
+        }
+
+        # Only record the tokenizer encoding when the implementation
+        # explicitly exposes it. TokenCounter does not require this field.
+        encoding_name = getattr(self.tokenizer, "encoding_name", None)
+
+        if isinstance(encoding_name, str) and encoding_name:
+            config["encoding_name"] = encoding_name
+
+        return config
+
+    def _finalize(
+        self,
+        buffer: _ChunkBuffer,
+        document_id: str,
+        schema_version: str,
+        chunk_index: int,
+    ) -> Chunk:
         fragments = buffer.fragments
 
-        return {
-            "text": self._render_text(fragments),
-            "source_block_ids": list(
-                dict.fromkeys(
-                    fragment.source_block_id
-                    for fragment in fragments
-                )
+        if not fragments:
+            raise ValueError("Cannot finalize an empty chunk.")
+
+        source_types = {fragment.source_type for fragment in fragments}
+
+        if len(source_types) != 1:
+            raise ValueError(
+                "A chunk cannot contain multiple source types."
+            )
+
+        text = self._render_text(fragments)
+
+        if not text:
+            raise ValueError("Cannot finalize a chunk with empty text.")
+
+        source_block_ids = list(
+            dict.fromkeys(
+                fragment.source_block_id
+                for fragment in fragments
+            )
+        )
+
+        return Chunk(
+            schema_version=schema_version,
+            chunk_id=generate_chunk_id(
+                document_id,
+                chunk_index,
+                text,
             ),
-            "source_type": fragments[0].source_type,
-            "heading_context": list(buffer.heading_context),
-            "block_types": list(
+            document_id=document_id,
+            chunk_index=chunk_index,
+            text=text,
+            char_count=len(text),
+            token_count=self.tokenizer.count_tokens(text),
+            source_type=next(iter(source_types)),
+            source_block_ids=source_block_ids,
+            page_numbers=[],
+            heading_context=list(buffer.heading_context),
+            block_types=list(
                 dict.fromkeys(
                     fragment.block_type
                     for fragment in fragments
                 )
             ),
-            "page_numbers": [],
-        }
+            chunker_strategy=self.config.strategy,
+            chunker_config=self._get_chunker_config(),
+        )
 
     def _select_overlap(
         self,
