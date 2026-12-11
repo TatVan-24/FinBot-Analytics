@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Sequence
@@ -22,6 +23,8 @@ class RetrievalService:
         self,
         query: str,
         document_ids: Sequence[str],
+        *,
+        generation_id: str,
         top_k: int = 10,
     ) -> list[RetrievalResult]:
         if not isinstance(query, str) or not query.strip():
@@ -29,6 +32,9 @@ class RetrievalService:
 
         if top_k <= 0:
             raise ValueError("top_k must be positive")
+
+        if not isinstance(generation_id, str) or not generation_id.strip():
+            raise ValueError("generation_id must not be empty")
 
         if not document_ids:
             return []
@@ -43,5 +49,6 @@ class RetrievalService:
             document_ids=document_ids,
             model=query_response.model,
             dimension=query_response.dimension,
+            generation_id=generation_id,
             top_k=top_k,
         )
