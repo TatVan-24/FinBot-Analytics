@@ -4,7 +4,10 @@ from typing import Any, Sequence
 
 import httpx
 
-from rag.embedding.config import get_embedding_settings
+from rag.embedding.config import (
+    EmbeddingSettings,
+    get_embedding_settings,
+)
 from rag.embedding.schemas import (
     EmbeddingInputType,
     EmbeddingResponse,
@@ -19,8 +22,12 @@ class EmbeddingProviderError(RuntimeError):
 class NvidiaEmbeddingProvider:
     RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
-    def __init__(self, client: httpx.Client | None = None) -> None:
-        self.settings = get_embedding_settings()
+    def __init__(
+        self,
+        settings: EmbeddingSettings | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.settings = settings or get_embedding_settings()
         self._owns_client = client is None
 
         self.client = client or httpx.Client(

@@ -3,11 +3,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# config.py -> embedding -> rag -> src -> project root
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -25,6 +24,13 @@ class EmbeddingSettings(BaseSettings):
     max_retries: int = Field(default=2, ge=0)
 
     usage_logging_enabled: bool = True
+
+    @field_validator("model_name", "api_key", "dimension", mode="before")
+    @classmethod
+    def normalize_empty_optional_values(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     model_config = SettingsConfigDict(
         env_prefix="EMBEDDING_",
