@@ -1,3 +1,4 @@
+
 from typing import Sequence
 
 from rag.chunking.schemas import Chunk
@@ -18,12 +19,20 @@ class IndexingService:
     def index_chunks(
         self,
         chunks: Sequence[Chunk],
+        *,
+        generation_id: str,
     ) -> list[EmbeddedChunk]:
+        SQLiteIndexStore._validate_generation_id(generation_id)
+
         if not chunks:
             raise ValueError("chunks must not be empty")
 
         embedded_chunks = self.embedding_service.embed_chunks(chunks)
 
-        self.store.upsert_many(chunks, embedded_chunks)
+        self.store.upsert_many(
+            chunks,
+            embedded_chunks,
+            generation_id=generation_id,
+        )
 
         return embedded_chunks
