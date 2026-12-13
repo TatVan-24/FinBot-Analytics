@@ -39,3 +39,4 @@ class EmbeddedChunk:
     vector: list[float]
     model: str
     dimension: int
+    provider: str = "unknown"
