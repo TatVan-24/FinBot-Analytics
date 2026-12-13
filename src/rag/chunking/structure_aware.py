@@ -12,6 +12,7 @@ from rag.chunking.semantic_splitter import (
 from rag.chunking.tokenizer import TokenCounter
 from rag.ingestion.schemas import ParsedBlock
 
+CHUNKER_IMPLEMENTATION_VERSION = "structure-aware-v1"
 
 @dataclass
 class _ChunkBuffer:
@@ -43,6 +44,15 @@ class StructureAwareChunker:
     ):
         self.tokenizer = tokenizer
         self.config = config or ChunkingConfig()
+
+        tokenizer_encoding = getattr(tokenizer, "encoding_name", None)
+        if (
+            tokenizer_encoding is not None
+            and tokenizer_encoding != self.config.encoding_name
+        ):
+            raise ValueError(
+                "tokenizer encoding does not match ChunkingConfig.encoding_name"
+            )
 
     def chunk(self, blocks: list[ParsedBlock]) -> list[Chunk]:
         if not blocks:
@@ -271,7 +281,12 @@ class StructureAwareChunker:
         if isinstance(encoding_name, str) and encoding_name:
             config["encoding_name"] = encoding_name
 
-        return config
+        return {
+            "max_tokens": self.config.max_tokens,
+            "overlap_tokens": self.config.overlap_tokens,
+            "strategy": self.config.strategy,
+            "encoding_name": self.config.encoding_name,
+        }
 
     def _finalize(
         self,
