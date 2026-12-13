@@ -1,9 +1,9 @@
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Sequence
 
 from rag.embedding.service import EmbeddingService
+from rag.indexing.generation import GenerationNotFoundError
 from rag.retrieval.schemas import RetrievalResult
 
 if TYPE_CHECKING:
@@ -35,6 +35,12 @@ class RetrievalService:
 
         if not isinstance(generation_id, str) or not generation_id.strip():
             raise ValueError("generation_id must not be empty")
+
+        generation = self.store.generations.get_generation(generation_id)
+        if generation is None:
+            raise GenerationNotFoundError(
+                f"generation not found: {generation_id}"
+            )
 
         if not document_ids:
             return []
