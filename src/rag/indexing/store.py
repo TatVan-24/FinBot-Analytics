@@ -9,6 +9,10 @@ from typing import Sequence
 from rag.chunking.schemas import Chunk
 from rag.embedding.schemas import EmbeddedChunk
 from rag.retrieval.schemas import RetrievalResult
+from rag.indexing.generation import (
+    GenerationNotFoundError,
+    GenerationRepository,
+)
 
 DEFAULT_INDEX_DB = Path(__file__).resolve().parents[1] / "data" / "index.db"
 
@@ -17,6 +21,7 @@ class SQLiteIndexStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = Path(db_path) if db_path else DEFAULT_INDEX_DB
         self.initialize()
+        self.generations = GenerationRepository(self.db_path)
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,17 +133,31 @@ class SQLiteIndexStore:
 
         connection = self._connect()
         try:
+            connection.execute("BEGIN IMMEDIATE")
+
+            generation = connection.execute(
+                """
+                SELECT status
+                FROM index_generations
+                WHERE generation_id = ?
+                """,
+                (generation_id,),
+            ).fetchone()
+
+            if generation is None:
+                raise GenerationNotFoundError(
+                    f"generation not found: {generation_id}"
+                )
+
+            if generation[0] != "OPEN":
+                raise ValueError(
+                    f"generation is not open for indexing: {generation_id}"
+                )
+
             connection.executemany("""
                 INSERT INTO indexed_chunks (
-                    generation_id,
-                    chunk_id,
-                    document_id,
-                    chunk_index,
-                    vector_json,
-                    model,
-                    dimension,
-                    metadata_json,
-                    indexed_at
+                    generation_id, chunk_id, document_id, chunk_index,
+                    vector_json, model, dimension, metadata_json, indexed_at
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(generation_id, chunk_id) DO UPDATE SET
@@ -178,6 +197,12 @@ class SQLiteIndexStore:
 
         if dimension <= 0:
             raise ValueError("dimension must be positive")
+
+        generation = self.generations.get_generation(generation_id)
+        if generation is None:
+            raise GenerationNotFoundError(
+                f"generation not found: {generation_id}"
+            )
 
         if not document_ids:
             return []
