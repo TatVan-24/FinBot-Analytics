@@ -667,3 +667,291 @@ def init_db() -> None:
                 INSERT INTO schema_migrations (version, applied_at)
                 VALUES (8, datetime('now'))
             """)
+
+        # Migration v9: introduce shared document locks.
+        migration_v9 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 9"
+        ).fetchone()
+
+        if migration_v9 is None:
+            db.execute("""
+                CREATE TABLE document_locks (
+                    document_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    lock_token TEXT NOT NULL UNIQUE,
+
+                    purpose TEXT NOT NULL
+                        CHECK (
+                            purpose IN (
+                                'confirmation',
+                                'execution'
+                            )
+                        ),
+
+                    expires_at TEXT,
+                    operation_id TEXT UNIQUE,
+                    created_at TEXT NOT NULL,
+
+                    CHECK (
+                        (
+                            purpose = 'confirmation'
+                            AND expires_at IS NOT NULL
+                            AND operation_id IS NULL
+                        )
+                        OR
+                        (
+                            purpose = 'execution'
+                            AND expires_at IS NULL
+                            AND operation_id IS NOT NULL
+                        )
+                    ),
+
+                    FOREIGN KEY (document_id, owner_id)
+                        REFERENCES documents(id, owner_id)
+                        ON DELETE CASCADE
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_document_locks_owner
+                ON document_locks(owner_id)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_document_locks_expiry
+                ON document_locks(expires_at)
+                WHERE purpose = 'confirmation'
+            """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (9, datetime('now'))
+            """)
+
+        # Migration v10: preserve Dataset provenance independently
+        # from the lifecycle of its source Document.
+        migration_v10 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 10"
+        ).fetchone()
+
+        if migration_v10 is None:
+            # Preserve both tables' data before rebuilding their schemas.
+            # analysis_runs is temporarily removed because it references datasets.
+            db.execute("""
+                CREATE TEMP TABLE _v10_datasets_backup AS
+                SELECT
+                    d.*,
+                    documents.filename AS source_filename,
+                    NULL AS source_sha256,
+                    NULL AS source_purged_at
+                FROM datasets AS d
+                LEFT JOIN documents
+                    ON documents.id = d.document_id
+                   AND documents.owner_id = d.owner_id
+            """)
+
+            db.execute("""
+                CREATE TEMP TABLE _v10_analysis_runs_backup AS
+                SELECT * FROM analysis_runs
+            """)
+
+            db.execute("DROP TABLE analysis_runs")
+            db.execute("DROP TABLE datasets")
+
+            # Recreate Datasets without a hard FK to Documents.
+            # document_id remains as a historical source reference.
+            db.execute("""
+                CREATE TABLE datasets (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    schema_json TEXT NOT NULL DEFAULT '{}',
+                    row_count INTEGER NOT NULL DEFAULT 0
+                        CHECK (row_count >= 0),
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    data_storage_key TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    source_filename TEXT,
+                    source_sha256 TEXT,
+                    source_purged_at TEXT,
+
+                    UNIQUE (id, owner_id)
+                )
+            """)
+
+            db.execute("""
+                INSERT INTO datasets (
+                    id,
+                    owner_id,
+                    document_id,
+                    name,
+                    source_type,
+                    schema_json,
+                    row_count,
+                    metadata_json,
+                    data_storage_key,
+                    created_at,
+                    updated_at,
+                    source_filename,
+                    source_sha256,
+                    source_purged_at
+                )
+                SELECT
+                    id,
+                    owner_id,
+                    document_id,
+                    name,
+                    source_type,
+                    schema_json,
+                    row_count,
+                    metadata_json,
+                    data_storage_key,
+                    created_at,
+                    updated_at,
+                    source_filename,
+                    source_sha256,
+                    source_purged_at
+                FROM _v10_datasets_backup
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_datasets_owner_created
+                ON datasets(owner_id, created_at DESC)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_datasets_document
+                ON datasets(document_id)
+            """)
+
+            # Recreate Analysis Runs with its original Dataset ownership FK.
+            db.execute("""
+                CREATE TABLE analysis_runs (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    dataset_id TEXT NOT NULL,
+                    analysis_type TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    model_version TEXT,
+                    parameters_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (
+                            status IN (
+                                'pending',
+                                'running',
+                                'completed',
+                                'failed'
+                            )
+                        ),
+                    result_json TEXT,
+                    result_storage_key TEXT,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+
+                    FOREIGN KEY (dataset_id, owner_id)
+                        REFERENCES datasets(id, owner_id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                INSERT INTO analysis_runs (
+                    id,
+                    owner_id,
+                    dataset_id,
+                    analysis_type,
+                    model_name,
+                    model_version,
+                    parameters_json,
+                    status,
+                    result_json,
+                    result_storage_key,
+                    error_message,
+                    created_at,
+                    completed_at
+                )
+                SELECT
+                    id,
+                    owner_id,
+                    dataset_id,
+                    analysis_type,
+                    model_name,
+                    model_version,
+                    parameters_json,
+                    status,
+                    result_json,
+                    result_storage_key,
+                    error_message,
+                    created_at,
+                    completed_at
+                FROM _v10_analysis_runs_backup
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_analysis_runs_owner_created
+                ON analysis_runs(owner_id, created_at DESC)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_analysis_runs_dataset
+                ON analysis_runs(dataset_id, created_at DESC)
+            """)
+
+            db.execute("DROP TABLE _v10_datasets_backup")
+            db.execute("DROP TABLE _v10_analysis_runs_backup")
+
+            # A confirmed deletion becomes a persistent operation.
+            # document_id is intentionally logical, not an FK:
+            # the operation must survive deletion of the Document row.
+            db.execute("""
+                CREATE TABLE deletion_operations (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (
+                            status IN (
+                                'pending',
+                                'running',
+                                'completed',
+                                'failed'
+                            )
+                        ),
+                    attempt INTEGER NOT NULL DEFAULT 0
+                        CHECK (attempt >= 0),
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT,
+                    completed_at TEXT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_deletion_operations_owner_created
+                ON deletion_operations(owner_id, created_at DESC)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_deletion_operations_document
+                ON deletion_operations(document_id, created_at DESC)
+            """)
+
+            # Fail the migration rather than silently preserve broken FKs.
+            foreign_key_errors = db.execute(
+                "PRAGMA foreign_key_check"
+            ).fetchall()
+
+            if foreign_key_errors:
+                raise sqlite3.IntegrityError(
+                    "Foreign key violations detected during migration v10"
+                )
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (10, datetime('now'))
+            """)
