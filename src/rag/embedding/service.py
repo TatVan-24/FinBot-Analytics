@@ -200,6 +200,7 @@ class EmbeddingService:
                 vector=vector,
                 model=response.model,
                 dimension=response.dimension,
+                provider=response.provider,
             )
             for chunk, vector in zip(chunks, response.embeddings, strict=True)
         ]
