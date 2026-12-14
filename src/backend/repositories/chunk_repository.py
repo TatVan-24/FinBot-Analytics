@@ -1,8 +1,13 @@
-
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 from core.database import get_db
+from repositories.document_write_contracts import (
+    DocumentWriteStatus,
+    RepositoryResult,
+    check_document_write_access,
+)
 
 
 @dataclass(frozen=True)
@@ -19,11 +24,39 @@ class ChunkRepository:
     def create_many(
         self,
         chunks: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
+        now: str,
+    ) -> RepositoryResult[list[dict[str, Any]]]:
         if not chunks:
-            return []
+            return RepositoryResult(
+                status=DocumentWriteStatus.CREATED,
+                data=[],
+            )
+
+        identities = {
+            (chunk["document_id"], chunk["owner_id"])
+            for chunk in chunks
+        }
+
+        if len(identities) != 1:
+            return RepositoryResult(
+                status=DocumentWriteStatus.INVALID_INPUT
+            )
+
+        document_id, owner_id = next(iter(identities))
 
         with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+
+            blocked_status = check_document_write_access(
+                db=db,
+                document_id=document_id,
+                owner_id=owner_id,
+                now=now,
+            )
+
+            if blocked_status is not None:
+                return RepositoryResult(status=blocked_status)
+
             db.executemany(
                 """
                 INSERT INTO chunks (
@@ -38,19 +71,20 @@ class ChunkRepository:
                 chunks,
             )
 
-            document_id = chunks[0]["document_id"]
-            owner_id = chunks[0]["owner_id"]
-
             rows = db.execute(
                 """
-                SELECT * FROM chunks
+                SELECT *
+                FROM chunks
                 WHERE document_id = ? AND owner_id = ?
                 ORDER BY chunk_index ASC
                 """,
                 (document_id, owner_id),
             ).fetchall()
 
-            return [dict(row) for row in rows]
+            return RepositoryResult(
+                status=DocumentWriteStatus.CREATED,
+                data=[dict(row) for row in rows],
+            )
 
     def get_by_document(
         self,

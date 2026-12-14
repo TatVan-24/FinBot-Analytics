@@ -2,37 +2,92 @@ from typing import Any
 
 from core.database import get_db
 
+from repositories.document_write_contracts import (
+    DocumentWriteStatus,
+    RepositoryResult,
+    check_document_write_access,
+)
+
 
 class DatasetRepository:
     """Database operations for structured datasets."""
 
-    def create(self, dataset: dict[str, Any]) -> dict[str, Any]:
+    def create(
+        self,
+        dataset: dict[str, Any],
+        now: str,
+    ) -> RepositoryResult[dict[str, Any]]:
+        params = {
+            **dataset,
+            "source_filename": dataset.get("source_filename"),
+            "source_sha256": dataset.get("source_sha256"),
+            "source_purged_at": dataset.get("source_purged_at"),
+        }
+
         with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+
+            blocked_status = check_document_write_access(
+                db=db,
+                document_id=dataset["document_id"],
+                owner_id=dataset["owner_id"],
+                now=now,
+            )
+
+            if blocked_status is not None:
+                return RepositoryResult(status=blocked_status)
+
             db.execute(
                 """
                 INSERT INTO datasets (
-                    id, owner_id, document_id, name, source_type,
-                    schema_json, row_count, metadata_json,
-                    data_storage_key, created_at, updated_at
+                    id,
+                    owner_id,
+                    document_id,
+                    name,
+                    source_type,
+                    schema_json,
+                    row_count,
+                    metadata_json,
+                    data_storage_key,
+                    created_at,
+                    updated_at,
+                    source_filename,
+                    source_sha256,
+                    source_purged_at
                 )
                 VALUES (
-                    :id, :owner_id, :document_id, :name, :source_type,
-                    :schema_json, :row_count, :metadata_json,
-                    :data_storage_key, :created_at, :updated_at
+                    :id,
+                    :owner_id,
+                    :document_id,
+                    :name,
+                    :source_type,
+                    :schema_json,
+                    :row_count,
+                    :metadata_json,
+                    :data_storage_key,
+                    :created_at,
+                    :updated_at,
+                    :source_filename,
+                    :source_sha256,
+                    :source_purged_at
                 )
                 """,
-                dataset,
+                params,
             )
 
             row = db.execute(
                 """
-                SELECT * FROM datasets
+                SELECT *
+                FROM datasets
                 WHERE id = ? AND owner_id = ?
                 """,
                 (dataset["id"], dataset["owner_id"]),
             ).fetchone()
 
-            return dict(row)
+            return RepositoryResult(
+                status=DocumentWriteStatus.CREATED,
+                data=dict(row),
+            )
 
     def get_by_id(
         self,
@@ -42,7 +97,8 @@ class DatasetRepository:
         with get_db() as db:
             row = db.execute(
                 """
-                SELECT * FROM datasets
+                SELECT *
+                FROM datasets
                 WHERE id = ? AND owner_id = ?
                 """,
                 (dataset_id, owner_id),
@@ -56,7 +112,8 @@ class DatasetRepository:
         document_id: str | None = None,
     ) -> list[dict[str, Any]]:
         query = """
-            SELECT * FROM datasets
+            SELECT *
+            FROM datasets
             WHERE owner_id = ?
         """
         params: list[Any] = [owner_id]

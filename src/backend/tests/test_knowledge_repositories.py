@@ -10,7 +10,12 @@ from repositories.dataset_repository import DatasetRepository
 from repositories.ingestion_job_repository import IngestionJobRepository
 from repositories.chunk_repository import ChunkRepository
 from repositories.analysis_run_repository import AnalysisRunRepository
-
+from repositories.document_lock_repository import DocumentLockRepository
+from repositories.document_write_contracts import (
+    DocumentLockPurpose,
+    DocumentWriteStatus,
+    IngestionJobStatus,
+)
 
 @pytest.fixture
 def repositories():
@@ -21,6 +26,7 @@ def repositories():
         "job": IngestionJobRepository(),
         "chunk": ChunkRepository(),
         "analysis": AnalysisRunRepository(),
+        "lock": DocumentLockRepository(),
     }
 
 
@@ -399,3 +405,162 @@ def test_chunk_get_by_ids_remains_backward_compatible(
         ["nonexistent-id"],
         "test-user",
     ) == []
+
+def test_dataset_creation_is_blocked_by_execution_lock(
+    repositories,
+    sample_dataset,
+):
+    now = sample_dataset["created_at"]
+    lock_repo = repositories["lock"]
+
+    lock = lock_repo.acquire_confirmation_lock(
+        document_id=sample_dataset["document_id"],
+        owner_id=sample_dataset["owner_id"],
+        lock_token=str(uuid4()),
+        now=now,
+        expires_at="9999-12-31T23:59:59+00:00",
+    )
+    assert lock is not None
+
+    result = repositories["dataset"].create(
+        sample_dataset,
+        now=now,
+    )
+
+    assert result.status == DocumentWriteStatus.DOCUMENT_LOCKED
+    assert result.data is None
+
+
+def test_chunk_creation_is_blocked_by_document_lock(
+    repositories,
+    source_document,
+):
+    now = source_document["created_at"]
+
+    lock = repositories["lock"].acquire_confirmation_lock(
+        document_id=source_document["id"],
+        owner_id=source_document["owner_id"],
+        lock_token=str(uuid4()),
+        now=now,
+        expires_at="9999-12-31T23:59:59+00:00",
+    )
+    assert lock is not None
+
+    chunk = {
+        "id": str(uuid4()),
+        "owner_id": source_document["owner_id"],
+        "document_id": source_document["id"],
+        "chunk_index": 0,
+        "content": "Financial content",
+        "metadata_json": "{}",
+        "token_count": 10,
+        "created_at": now,
+    }
+
+    result = repositories["chunk"].create_many(
+        [chunk],
+        now=now,
+    )
+
+    assert result.status == DocumentWriteStatus.DOCUMENT_LOCKED
+
+
+def test_ingestion_job_claim_is_blocked_by_document_lock(
+    repositories,
+    source_document,
+):
+    now = source_document["created_at"]
+
+    job = {
+        "id": str(uuid4()),
+        "owner_id": source_document["owner_id"],
+        "document_id": source_document["id"],
+        "job_type": "KNOWLEDGE_INDEXING",
+        "status": IngestionJobStatus.QUEUED.value,
+        "attempt": 0,
+        "error_message": None,
+        "started_at": None,
+        "completed_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    created = repositories["job"].create(job, now=now)
+    assert created.status == DocumentWriteStatus.CREATED
+
+    lock = repositories["lock"].acquire_confirmation_lock(
+        document_id=source_document["id"],
+        owner_id=source_document["owner_id"],
+        lock_token=str(uuid4()),
+        now=now,
+        expires_at="9999-12-31T23:59:59+00:00",
+    )
+    assert lock is not None
+
+    result = repositories["job"].update_status(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        status=IngestionJobStatus.RUNNING.value,
+        expected_status=IngestionJobStatus.QUEUED.value,
+        updated_at=now,
+        now=now,
+        started_at=now,
+        increment_attempt=True,
+    )
+
+    assert result.status == DocumentWriteStatus.DOCUMENT_LOCKED
+
+    stored_job = repositories["job"].get_by_id(
+        job["id"],
+        job["owner_id"],
+    )
+    assert stored_job["status"] == IngestionJobStatus.QUEUED.value
+    assert stored_job["attempt"] == 0
+
+
+def test_running_job_can_finish_after_document_lock(
+    repositories,
+    source_document,
+):
+    now = source_document["created_at"]
+
+    job = {
+        "id": str(uuid4()),
+        "owner_id": source_document["owner_id"],
+        "document_id": source_document["id"],
+        "job_type": "KNOWLEDGE_INDEXING",
+        "status": IngestionJobStatus.RUNNING.value,
+        "attempt": 1,
+        "error_message": None,
+        "started_at": now,
+        "completed_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    created = repositories["job"].create(job, now=now)
+    assert created.status == DocumentWriteStatus.CREATED
+
+    lock = repositories["lock"].acquire_confirmation_lock(
+        document_id=source_document["id"],
+        owner_id=source_document["owner_id"],
+        lock_token=str(uuid4()),
+        now=now,
+        expires_at="9999-12-31T23:59:59+00:00",
+    )
+    assert lock is not None
+
+    result = repositories["job"].update_status(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        status=IngestionJobStatus.SUCCEEDED.value,
+        expected_status=IngestionJobStatus.RUNNING.value,
+        updated_at=now,
+        now=now,
+        completed_at=now,
+    )
+
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert result.data["status"] == IngestionJobStatus.SUCCEEDED.value
