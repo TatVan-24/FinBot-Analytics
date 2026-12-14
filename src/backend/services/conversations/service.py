@@ -4,8 +4,14 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from core.exceptions import AppException
+# from repositories.conversation_repository import ConversationRepository
+# from repositories.message_repository import MessageRepository
+from repositories.message_repository import (
+    MessageRepository,
+    MessageWriteStatus,
+)
 from repositories.conversation_repository import ConversationRepository
-from repositories.message_repository import MessageRepository
+
 from repositories.document_repository import DocumentRepository
 from core.database import get_db
 
@@ -18,16 +24,12 @@ class ConversationService:
         self,
         conversation_repository=None,
         message_repository=None,
-        document_repository=None,
     ):
         self.conversation_repository = (
             conversation_repository or ConversationRepository()
         )
         self.message_repository = (
-            message_repository or MessageRepository()
-        )
-        self.document_repository = (
-            document_repository or DocumentRepository()
+            message_repository or MessageRepository()   
         )
 
     @staticmethod
@@ -289,20 +291,6 @@ class ConversationService:
                 "Duplicate document IDs are not allowed.",
             )
 
-        # Verify that every attached document belongs to this user
-        for document_id in attachments:
-            document = self.document_repository.get_by_id(
-                document_id,
-                owner_id,
-            )
-
-            if document is None:
-                raise AppException(
-                    404,
-                    "DOCUMENT_NOT_FOUND",
-                    "An attached document was not found.",
-                )
-
         # Validate metadata
         if metadata is None:
             metadata = {}
@@ -314,7 +302,7 @@ class ConversationService:
                 "Message metadata must be a JSON object.",
             )
 
-        # Persist message
+        # Persist message with atomic attachment and lock validation.
         now = self._now()
 
         message = {
@@ -327,15 +315,49 @@ class ConversationService:
             "metadata": json.dumps(metadata),
         }
 
-        created_message = self.message_repository.create_in_active_segment(message)
-        if created_message is None:
+        result = self.message_repository.create_in_active_segment(
+            message=message,
+            owner_id=owner_id,
+            attachment_document_ids=attachments,
+            now=now,
+        )
+
+        if result.status == MessageWriteStatus.CONVERSATION_NOT_FOUND:
+            raise AppException(
+                404,
+                "CONVERSATION_NOT_FOUND",
+                "Conversation not found.",
+            )
+
+        if result.status == MessageWriteStatus.DOCUMENT_NOT_FOUND:
+            raise AppException(
+                404,
+                "DOCUMENT_NOT_FOUND",
+                "An attached document was not found.",
+            )
+
+        if result.status == MessageWriteStatus.DOCUMENT_LOCKED:
+            raise AppException(
+                409,
+                "DOCUMENT_LOCKED",
+                "An attached document is locked for deletion.",
+            )
+
+        if result.status == MessageWriteStatus.ACTIVE_CONTEXT_NOT_FOUND:
             raise AppException(
                 409,
                 "ACTIVE_CONTEXT_NOT_FOUND",
                 "No active context segment exists.",
             )
 
-        return self._serialize_message(created_message)
+        if result.status != MessageWriteStatus.CREATED or result.message is None:
+            raise AppException(
+                500,
+                "MESSAGE_WRITE_FAILED",
+                "The message could not be created.",
+            )
+
+        return self._serialize_message(result.message)
 
     def list_messages(
         self,

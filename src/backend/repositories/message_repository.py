@@ -1,24 +1,120 @@
+
+from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from core.database import get_db
 
 
+class MessageWriteStatus(str, Enum):
+    CREATED = "created"
+    CONVERSATION_NOT_FOUND = "conversation_not_found"
+    DOCUMENT_NOT_FOUND = "document_not_found"
+    DOCUMENT_LOCKED = "document_locked"
+    ACTIVE_CONTEXT_NOT_FOUND = "active_context_not_found"
+
+
+@dataclass(frozen=True)
+class MessageWriteResult:
+    status: MessageWriteStatus
+    message: dict[str, Any] | None = None
+
+
 class MessageRepository:
     """Database operations for conversation messages."""
 
-    def create_in_active_segment(self, message: dict[str, Any]) -> dict[str, Any] | None:
-        """Atomically bind a new message to whichever context is active."""
+    def create_in_active_segment(
+        self,
+        message: dict[str, Any],
+        owner_id: str,
+        attachment_document_ids: list[str],
+        now: str,
+    ) -> MessageWriteResult:
+        """
+        Validate dependencies and create a message atomically.
+
+        The SQLite write transaction serializes this operation against
+        document-lock acquisition and other writers in the same database.
+        """
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
+
+            conversation = db.execute(
+                """
+                SELECT id
+                FROM conversations
+                WHERE id = ? AND owner_id = ?
+                """,
+                (message["conversation_id"], owner_id),
+            ).fetchone()
+
+            if conversation is None:
+                return MessageWriteResult(
+                    status=MessageWriteStatus.CONVERSATION_NOT_FOUND
+                )
+
+            for document_id in attachment_document_ids:
+                document = db.execute(
+                    """
+                    SELECT id
+                    FROM documents
+                    WHERE id = ? AND owner_id = ?
+                    """,
+                    (document_id, owner_id),
+                ).fetchone()
+
+                if document is None:
+                    return MessageWriteResult(
+                        status=MessageWriteStatus.DOCUMENT_NOT_FOUND
+                    )
+
+                # Confirmation locks are valid only before expires_at.
+                # Execution locks remain active until explicitly released.
+                db.execute(
+                    """
+                    DELETE FROM document_locks
+                    WHERE document_id = ?
+                      AND owner_id = ?
+                      AND purpose = 'confirmation'
+                      AND expires_at <= ?
+                    """,
+                    (document_id, owner_id, now),
+                )
+
+                active_lock = db.execute(
+                    """
+                    SELECT 1
+                    FROM document_locks
+                    WHERE document_id = ?
+                      AND owner_id = ?
+                    """,
+                    (document_id, owner_id),
+                ).fetchone()
+
+                if active_lock is not None:
+                    return MessageWriteResult(
+                        status=MessageWriteStatus.DOCUMENT_LOCKED
+                    )
+
             active = db.execute(
-                "SELECT id FROM context_segments "
-                "WHERE conversation_id = ? AND status = 'active'",
+                """
+                SELECT id
+                FROM context_segments
+                WHERE conversation_id = ? AND status = 'active'
+                """,
                 (message["conversation_id"],),
             ).fetchone()
-            if active is None:
-                return None
 
-            payload = {**message, "segment_id": active["id"]}
+            if active is None:
+                return MessageWriteResult(
+                    status=MessageWriteStatus.ACTIVE_CONTEXT_NOT_FOUND
+                )
+
+            payload = {
+                **message,
+                "segment_id": active["id"],
+            }
+
             db.execute(
                 """
                 INSERT INTO messages (
@@ -31,41 +127,14 @@ class MessageRepository:
                 """,
                 payload,
             )
-            db.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
-                (message["created_at"], message["conversation_id"]),
-            )
-            row = db.execute(
-                "SELECT * FROM messages WHERE id = ?", (message["id"],)
-            ).fetchone()
-            return dict(row)
 
-    def create(self, message: dict[str, Any]) -> dict[str, Any]:
-        with get_db() as db:
             db.execute(
                 """
-                INSERT INTO messages (
-                    id,
-                    conversation_id,
-                    segment_id,
-                    role,
-                    content,
-                    attachments,
-                    created_at,
-                    metadata
-                )
-                VALUES (
-                    :id,
-                    :conversation_id,
-                    :segment_id,
-                    :role,
-                    :content,
-                    :attachments,
-                    :created_at,
-                    :metadata
-                )
+                UPDATE conversations
+                SET updated_at = ?
+                WHERE id = ?
                 """,
-                message,
+                (message["created_at"], message["conversation_id"]),
             )
 
             row = db.execute(
@@ -73,7 +142,10 @@ class MessageRepository:
                 (message["id"],),
             ).fetchone()
 
-            return dict(row)
+            return MessageWriteResult(
+                status=MessageWriteStatus.CREATED,
+                message=dict(row),
+            )
 
     def list_by_conversation(
         self,

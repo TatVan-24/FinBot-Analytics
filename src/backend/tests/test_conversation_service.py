@@ -8,7 +8,10 @@ from core.exceptions import AppException
 import core.database as database
 from core.database import init_db, get_db
 from services.conversations.service import ConversationService
-
+from repositories.message_repository import (
+    MessageWriteResult,
+    MessageWriteStatus,
+)
 
 @pytest.fixture
 def conversation_repository():
@@ -21,15 +24,56 @@ def message_repository():
 
 
 @pytest.fixture
-def document_repository():
-    return Mock()
+def service(
+    conversation_repository,
+    message_repository,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        database,
+        "DATABASE_PATH",
+        tmp_path / "service-test.db",
+    )
+    init_db()
+
+    with get_db() as db:
+        db.execute(
+            "INSERT INTO conversations "
+            "(id, owner_id, title, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                "conv-1",
+                "user-1",
+                "Research",
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        db.execute(
+            "INSERT INTO context_segments "
+            "(id, conversation_id, sequence_number, title, status, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "segment-1",
+                "conv-1",
+                1,
+                "Initial context",
+                "active",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+
+    return ConversationService(
+        conversation_repository=conversation_repository,
+        message_repository=message_repository,
+    )
 
 
 @pytest.fixture
 def service(
     conversation_repository,
     message_repository,
-    document_repository,
     tmp_path,
     monkeypatch,
 ):
@@ -47,7 +91,6 @@ def service(
     return ConversationService(
         conversation_repository=conversation_repository,
         message_repository=message_repository,
-        document_repository=document_repository,
     )
 
 
@@ -121,19 +164,23 @@ def test_create_message_success(
     service,
     conversation_repository,
     message_repository,
-    document_repository,
 ):
     conversation_repository.get_by_id.return_value = {
         "id": "conv-1",
         "owner_id": "user-1",
     }
-    document_repository.get_by_id.return_value = {
-        "id": "doc-1",
-        "owner_id": "user-1",
-    }
-    message_repository.create_in_active_segment.side_effect = lambda data: {
-        **data, "segment_id": "segment-1"
-    }
+
+    def create_result(**kwargs):
+        message = kwargs["message"]
+        return MessageWriteResult(
+            status=MessageWriteStatus.CREATED,
+            message={
+                **message,
+                "segment_id": "segment-1",
+            },
+        )
+
+    message_repository.create_in_active_segment.side_effect = create_result
 
     result = service.create_message(
         conversation_id="conv-1",
@@ -147,13 +194,15 @@ def test_create_message_success(
     assert result["content"] == "Analyze this report"
     assert result["attachments"] == ["doc-1"]
     assert result["metadata"] == {}
-
-    document_repository.get_by_id.assert_called_once_with(
-        "doc-1",
-        "user-1",
-    )
-    message_repository.create_in_active_segment.assert_called_once()
     assert result["segment_id"] == "segment-1"
+
+    message_repository.create_in_active_segment.assert_called_once()
+
+    kwargs = message_repository.create_in_active_segment.call_args.kwargs
+    assert kwargs["owner_id"] == "user-1"
+    assert kwargs["attachment_document_ids"] == ["doc-1"]
+    assert kwargs["message"]["conversation_id"] == "conv-1"
+    assert kwargs["now"] == kwargs["message"]["created_at"]
 
 
 def test_create_message_rejects_invalid_role(
@@ -221,7 +270,6 @@ def test_create_message_rejects_invalid_attachment_type(
 def test_create_message_rejects_unhashable_attachment(
     service,
     conversation_repository,
-    document_repository,
 ):
     conversation_repository.get_by_id.return_value = {
         "id": "conv-1",
@@ -239,13 +287,11 @@ def test_create_message_rejects_unhashable_attachment(
 
     assert exc.value.status_code == 422
     assert exc.value.code == "INVALID_DOCUMENT_ID"
-    document_repository.get_by_id.assert_not_called()
 
 
 def test_create_message_rejects_duplicate_attachments(
     service,
     conversation_repository,
-    document_repository,
 ):
     conversation_repository.get_by_id.return_value = {
         "id": "conv-1",
@@ -263,19 +309,23 @@ def test_create_message_rejects_duplicate_attachments(
 
     assert exc.value.status_code == 422
     assert exc.value.code == "DUPLICATE_MESSAGE_ATTACHMENTS"
-    document_repository.get_by_id.assert_not_called()
 
 
 def test_create_message_rejects_document_not_found(
     service,
     conversation_repository,
-    document_repository,
+    message_repository,
 ):
     conversation_repository.get_by_id.return_value = {
         "id": "conv-1",
         "owner_id": "user-1",
     }
-    document_repository.get_by_id.return_value = None
+
+    message_repository.create_in_active_segment.return_value = (
+        MessageWriteResult(
+            status=MessageWriteStatus.DOCUMENT_NOT_FOUND,
+        )
+    )
 
     with pytest.raises(AppException) as exc:
         service.create_message(
@@ -289,6 +339,33 @@ def test_create_message_rejects_document_not_found(
     assert exc.value.status_code == 404
     assert exc.value.code == "DOCUMENT_NOT_FOUND"
 
+def test_create_message_rejects_locked_document(
+    service,
+    conversation_repository,
+    message_repository,
+):
+    conversation_repository.get_by_id.return_value = {
+        "id": "conv-1",
+        "owner_id": "user-1",
+    }
+
+    message_repository.create_in_active_segment.return_value = (
+        MessageWriteResult(
+            status=MessageWriteStatus.DOCUMENT_LOCKED,
+        )
+    )
+
+    with pytest.raises(AppException) as exc:
+        service.create_message(
+            "conv-1",
+            "user-1",
+            "user",
+            "Analyze this document",
+            attachments=["doc-1"],
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.code == "DOCUMENT_LOCKED"
 
 def test_list_messages(
     service,
