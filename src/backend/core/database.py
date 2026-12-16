@@ -955,3 +955,52 @@ def init_db() -> None:
                 INSERT INTO schema_migrations (version, applied_at)
                 VALUES (10, datetime('now'))
             """)
+
+        # Migration v11: user-level Documents admission gate.
+        migration_v11 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 11"
+        ).fetchone()
+
+        if migration_v11 is None:
+            db.execute("""
+                CREATE TABLE user_document_gates (
+                    owner_id TEXT PRIMARY KEY,
+                    operation_id TEXT NOT NULL UNIQUE,
+                    state TEXT NOT NULL
+                        CHECK (state IN ('draining', 'fenced')),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_user_document_gates_operation
+                ON user_document_gates(operation_id)
+            """)
+
+            job_columns = {
+                row["name"]
+                for row in db.execute(
+                    "PRAGMA table_info(ingestion_jobs)"
+                ).fetchall()
+            }
+
+            if "admitted_operation_id" not in job_columns:
+                db.execute("""
+                    ALTER TABLE ingestion_jobs
+                    ADD COLUMN admitted_operation_id TEXT
+                """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_jobs_admission
+                ON ingestion_jobs(
+                    owner_id,
+                    admitted_operation_id,
+                    status
+                )
+            """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (11, datetime('now'))
+            """)
