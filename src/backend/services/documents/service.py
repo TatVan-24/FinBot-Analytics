@@ -6,9 +6,16 @@ from uuid import uuid4
 from core.exceptions import AppException
 from repositories.document_repository import DocumentRepository
 from storage.local_file_storage import LocalFileStorage
+from repositories.document_ingestion_repository import (
+    DocumentIngestionRepository,
+)
+from repositories.document_write_contracts import DocumentWriteStatus
+from core.config import get_settings
+
+MAX_FILE_SIZE_BYTES = get_settings().max_upload_size_bytes
 
 
-SUPPORTED_EXTENSIONS = {"pdf", "txt", "md", "csv"}
+SUPPORTED_EXTENSIONS = {"txt", "md"}
 
 DOCUMENT_STATUSES = {
     "uploaded",
@@ -25,9 +32,13 @@ class DocumentService:
         self,
         repository: DocumentRepository | None = None,
         storage: LocalFileStorage | None = None,
+        ingestion_repository: DocumentIngestionRepository | None = None,
     ):
         self.repository = repository or DocumentRepository()
         self.storage = storage or LocalFileStorage()
+        self.ingestion_repository = (
+            ingestion_repository or DocumentIngestionRepository()
+        )
 
     def upload_document(
         self,
@@ -60,11 +71,15 @@ class DocumentService:
                 message="Uploaded file is empty.",
             )
 
-        if len(content) > MAX_FILE_SIZE_BYTES:
+
+        max_file_size_bytes = get_settings().max_upload_size_bytes
+
+        if len(content) > max_file_size_bytes:
+            limit_mb = max_file_size_bytes / (1024 * 1024)
             raise AppException(
                 status_code=413,
                 code="FILE_TOO_LARGE",
-                message="File size exceeds the 10 MB limit.",
+                message=f"File size exceeds the {limit_mb:g} MB limit.",
             )
 
         document_id = str(uuid4())
@@ -85,8 +100,54 @@ class DocumentService:
             "updated_at": now,
         }
 
+        job = {
+            "id": str(uuid4()),
+            "owner_id": owner_id,
+            "document_id": document_id,
+            "job_type": "KNOWLEDGE_INDEXING",
+            "status": "queued",
+            "attempt": 0,
+            "error_message": None,
+            "started_at": None,
+            "completed_at": None,
+            "created_at": now,
+            "updated_at": now,
+            "admitted_operation_id": None,
+        }
+
         try:
-            return self.repository.create(document)
+            result = self.ingestion_repository.create_document_and_job(
+                document=document,
+                job=job,
+                now=now,
+            )
+
+            if result.status == DocumentWriteStatus.CREATED:
+                return result.data
+
+            error_mapping = {
+                DocumentWriteStatus.USER_DOCUMENTS_LOCKED: (
+                    409, "USER_DOCUMENTS_LOCKED",
+                    "Document uploads are temporarily blocked."
+                ),
+                DocumentWriteStatus.DOCUMENT_LOCKED: (
+                    409, "DOCUMENT_LOCKED",
+                    "Document is currently locked."
+                ),
+                DocumentWriteStatus.DOCUMENT_NOT_FOUND: (
+                    404, "DOCUMENT_NOT_FOUND",
+                    "Document not found."
+                ),
+            }
+
+            status_code, code, message = error_mapping.get(
+                result.status,
+                (500, "DOCUMENT_INGESTION_CREATE_FAILED",
+                 "Could not create document and ingestion job.")
+            )
+
+            raise AppException(status_code, code, message)
+
         except Exception:
             self.storage.delete(storage_key)
             raise
@@ -138,20 +199,10 @@ class DocumentService:
         return document
 
     def delete_document(self, document_id: str, owner_id: str):
-        document = self.get_document(document_id, owner_id)
-
-        deleted = self.repository.delete(
-            document_id=document_id,
-            owner_id=owner_id,
+        """Legacy direct deletion is intentionally disabled to prevent purge bypass."""
+        self.get_document(document_id, owner_id)
+        raise AppException(
+            status_code=409,
+            code="DELETION_CONFIRMATION_REQUIRED",
+            message="Use the deletion confirmation workflow.",
         )
-
-        if not deleted:
-            raise AppException(
-                status_code=404,
-                code="DOCUMENT_NOT_FOUND",
-                message="Document not found.",
-            )
-
-        self.storage.delete(document["storage_key"])
-
-        return {"id": document_id, "deleted": True}

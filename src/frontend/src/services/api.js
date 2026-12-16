@@ -17,7 +17,11 @@ async function requestJson(path, options = {}) {
     try {
       const body = await response.json();
       message = body.error?.message || message;
-    } catch {
+      const error = new Error(message);
+      error.details = body.error?.details || null;
+      throw error;
+    } catch (error) {
+      if (error instanceof Error && error.details) throw error;
       // Keep the HTTP error message when the response isn't JSON.
     }
 
@@ -141,9 +145,39 @@ export function uploadDocument(file) {
   });
 }
 
-export function deleteDocument(documentId) {
+export function requestDocumentDeletionConfirmation(documentId) {
+  return requestJson(`/documents/${encodeURIComponent(documentId)}/deletion-confirmation`, {
+    method: "POST",
+  });
+}
+
+export function cancelDocumentDeletionConfirmation(documentId, lockToken) {
+  return requestJson(`/documents/${encodeURIComponent(documentId)}/deletion-confirmation`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lock_token: lockToken }),
+  });
+}
+
+export function deleteDocument(documentId, lockToken) {
   return requestJson(`/documents/${encodeURIComponent(documentId)}`, {
     method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lock_token: lockToken }),
+  });
+}
+
+export function getDeletionOperations() {
+  return requestJson("/documents/deletion-operations");
+}
+
+export function getDeletionOperation(operationId) {
+  return requestJson(`/documents/deletion-operations/${encodeURIComponent(operationId)}`);
+}
+
+export function retryDeletionOperation(operationId) {
+  return requestJson(`/documents/deletion-operations/${encodeURIComponent(operationId)}/retry`, {
+    method: "POST",
   });
 }
 

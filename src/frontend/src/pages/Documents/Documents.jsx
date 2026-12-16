@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getDocuments,
   uploadDocument,
+  requestDocumentDeletionConfirmation,
+  cancelDocumentDeletionConfirmation,
   deleteDocument as deleteDocumentApi,
+  getDeletionOperation,
+  getDeletionOperations,
+  retryDeletionOperation,
 } from "../../services/api";
 import "./Documents.css";
 import { APP_ENV_LABEL } from "../../services/api";
@@ -99,6 +104,7 @@ export default function Documents() {
   const [chatPrompt, setChatPrompt] = useState("");
   const [chatNotice, setChatNotice] = useState("");
   const [uploadNotice, setUploadNotice] = useState("");
+  const [pendingDeletion, setPendingDeletion] = useState(null);
 
   useEffect(() => {
     async function loadDocuments() {
@@ -106,8 +112,25 @@ export default function Documents() {
         setIsLoading(true);
         setLoadError("");
 
-        const response = await getDocuments();
+        const [response, deletionResponse] = await Promise.all([
+          getDocuments(),
+          getDeletionOperations(),
+        ]);
         setDocuments(response.items.map(mapDocument));
+        const recoverableOperation = deletionResponse.items.find(
+          (operation) => ["pending", "failed"].includes(operation.status)
+        );
+        if (recoverableOperation) {
+          setPendingDeletion({
+            operationId: recoverableOperation.id,
+            documentId: recoverableOperation.document_id,
+          });
+          setUploadNotice(
+            recoverableOperation.status === "pending"
+              ? "A document deletion is waiting to resume."
+              : "A previous document deletion failed and can be retried."
+          );
+        }
       } catch (error) {
         setLoadError(error.message);
       } finally {
@@ -186,20 +209,72 @@ export default function Documents() {
   }
 
   async function deleteDocument(id) {
+    let confirmation;
     try {
-      await deleteDocumentApi(id);
-
-      setDocuments((current) =>
-        current.filter((item) => item.id !== id)
+      confirmation = await requestDocumentDeletionConfirmation(id);
+      const approved = window.confirm(
+        "Archive and permanently remove this document from active storage?"
       );
 
-      if (selectedDocument?.id === id) {
-        setSelectedDocument(null);
+      if (!approved) {
+        await cancelDocumentDeletionConfirmation(id, confirmation.lock_token);
+        return;
       }
 
-      setUploadNotice("Document deleted successfully.");
+      let result = await deleteDocumentApi(id, confirmation.lock_token);
+      if (result.status === "pending") {
+        setPendingDeletion({ operationId: result.operation_id, documentId: id });
+        setUploadNotice("Deletion is waiting for active ingestion jobs to finish...");
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          const operation = await getDeletionOperation(result.operation_id);
+          if (operation.status === "completed") {
+            result = operation;
+            break;
+          }
+          if (operation.status === "failed") {
+            throw new Error(operation.error_message || "Deletion failed; retry is available.");
+          }
+          try {
+            result = await retryDeletionOperation(result.operation_id);
+            if (result.status === "completed") break;
+          } catch {
+            // The owner-level gate may still be draining; retry after the next poll.
+          }
+        }
+      }
+
+      if (result.status !== "completed") {
+        setUploadNotice(`Deletion is still pending. Operation: ${result.operation_id}`);
+        return;
+      }
+
+      setDocuments((current) => current.filter((item) => item.id !== id));
+      setPendingDeletion(null);
+      if (selectedDocument?.id === id) setSelectedDocument(null);
+      setUploadNotice("Document archived, verified and deleted successfully.");
     } catch (error) {
+      if (error.details?.operation_id) {
+        setPendingDeletion({ operationId: error.details.operation_id, documentId: id });
+      }
       setUploadNotice(`Failed to delete document: ${error.message}`);
+    }
+  }
+
+  async function handleRetryPendingDeletion() {
+    if (!pendingDeletion) return;
+    try {
+      const result = await retryDeletionOperation(pendingDeletion.operationId);
+      if (result.status === "completed") {
+        setDocuments((current) => current.filter((item) => item.id !== pendingDeletion.documentId));
+        if (selectedDocument?.id === pendingDeletion.documentId) setSelectedDocument(null);
+        setPendingDeletion(null);
+        setUploadNotice("Document archived, verified and deleted successfully.");
+        return;
+      }
+      setUploadNotice("Deletion is still waiting for active ingestion jobs to finish.");
+    } catch (error) {
+      setUploadNotice(`Deletion retry: ${error.message}`);
     }
   }
 
@@ -283,7 +358,14 @@ export default function Documents() {
           </div>
 
           {uploadNotice && (
-            <div className="documents-notice">{uploadNotice}</div>
+            <div className="documents-notice">
+              {uploadNotice}
+              {pendingDeletion && (
+                <button type="button" onClick={handleRetryPendingDeletion}>
+                  Retry deletion
+                </button>
+              )}
+            </div>
           )}
 
           <div className="documents-table-wrap">

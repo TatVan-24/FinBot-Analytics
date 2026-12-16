@@ -5,13 +5,20 @@ from schemas.documents.document import (
     DocumentListResponse,
     DocumentResponse,
 )
+from schemas.documents.deletion import DeletionConfirmationRequest
 from services.documents.service import DocumentService
+from services.deletion.service import DeletionService
+from core.config import get_settings
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
 
 def get_document_service() -> DocumentService:
     return DocumentService()
+
+
+def get_deletion_service() -> DeletionService:
+    return DeletionService()
 
 
 @router.post(
@@ -24,7 +31,9 @@ async def upload_document(
     owner_id: str = Depends(get_current_user_id),
     service: DocumentService = Depends(get_document_service),
 ):
-    content = await file.read(10 * 1024 * 1024 + 1)
+    content = await file.read(
+        get_settings().max_upload_size_bytes + 1
+    )
 
     return service.upload_document(
         owner_id=owner_id,
@@ -52,6 +61,15 @@ def list_documents(
     return {"items": items, "total": len(items)}
 
 
+@router.get("/deletion-operations")
+def list_deletion_operations(
+    owner_id: str = Depends(get_current_user_id),
+    service: DeletionService = Depends(get_deletion_service),
+):
+    items = service.list_operations(owner_id)
+    return {"items": items, "total": len(items)}
+
+
 @router.get("/{document_id}", response_model=DocumentResponse)
 def get_document(
     document_id: str,
@@ -61,10 +79,52 @@ def get_document(
     return service.get_document(document_id, owner_id)
 
 
+@router.post("/{document_id}/deletion-confirmation")
+def request_document_deletion_confirmation(
+    document_id: str,
+    owner_id: str = Depends(get_current_user_id),
+    service: DeletionService = Depends(get_deletion_service),
+):
+    return service.request_confirmation(document_id, owner_id)
+
+
+@router.delete("/{document_id}/deletion-confirmation")
+def cancel_document_deletion_confirmation(
+    document_id: str,
+    payload: DeletionConfirmationRequest,
+    owner_id: str = Depends(get_current_user_id),
+    service: DeletionService = Depends(get_deletion_service),
+):
+    return service.cancel_confirmation(
+        document_id, owner_id, payload.lock_token
+    )
+
+
 @router.delete("/{document_id}")
 def delete_document(
     document_id: str,
+    payload: DeletionConfirmationRequest,
     owner_id: str = Depends(get_current_user_id),
-    service: DocumentService = Depends(get_document_service),
+    service: DeletionService = Depends(get_deletion_service),
 ):
-    return service.delete_document(document_id, owner_id)
+    return service.confirm_and_execute(
+        document_id, owner_id, payload.lock_token
+    )
+
+
+@router.get("/deletion-operations/{operation_id}")
+def get_deletion_operation(
+    operation_id: str,
+    owner_id: str = Depends(get_current_user_id),
+    service: DeletionService = Depends(get_deletion_service),
+):
+    return service.get_operation(operation_id, owner_id)
+
+
+@router.post("/deletion-operations/{operation_id}/retry")
+def retry_deletion_operation(
+    operation_id: str,
+    owner_id: str = Depends(get_current_user_id),
+    service: DeletionService = Depends(get_deletion_service),
+):
+    return service.retry(operation_id, owner_id)
