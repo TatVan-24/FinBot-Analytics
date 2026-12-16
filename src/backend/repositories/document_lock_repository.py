@@ -61,6 +61,11 @@ class DocumentLockRepository:
                     WHERE id = ?
                       AND owner_id = ?
                 )
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM user_document_gates
+                    WHERE owner_id = ?
+                )
                 ON CONFLICT(document_id) DO NOTHING
                 """,
                 (
@@ -70,6 +75,7 @@ class DocumentLockRepository:
                     expires_at,
                     now,
                     document_id,
+                    owner_id,
                     owner_id,
                 ),
             )
@@ -89,6 +95,24 @@ class DocumentLockRepository:
             ).fetchone()
 
             return dict(row) if row else None
+
+    def release_confirmation_lock(
+        self,
+        document_id: str,
+        owner_id: str,
+        lock_token: str,
+    ) -> bool:
+        """Release only a confirmation lock; execution locks are protected."""
+        with get_db() as db:
+            cursor = db.execute(
+                """
+                DELETE FROM document_locks
+                WHERE document_id = ? AND owner_id = ?
+                  AND lock_token = ? AND purpose = 'confirmation'
+                """,
+                (document_id, owner_id, lock_token),
+            )
+            return cursor.rowcount == 1
 
     def get_active_lock(
         self,
