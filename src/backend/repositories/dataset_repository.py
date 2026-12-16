@@ -5,7 +5,10 @@ from core.database import get_db
 from repositories.document_write_contracts import (
     DocumentWriteStatus,
     RepositoryResult,
+    check_admitted_job_access,
     check_document_write_access,
+    check_user_document_gate,
+    resolve_now,
 )
 
 
@@ -15,7 +18,8 @@ class DatasetRepository:
     def create(
         self,
         dataset: dict[str, Any],
-        now: str,
+        now: str | None = None,
+        job_id: str | None = None,
     ) -> RepositoryResult[dict[str, Any]]:
         params = {
             **dataset,
@@ -27,12 +31,28 @@ class DatasetRepository:
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
 
-            blocked_status = check_document_write_access(
-                db=db,
-                document_id=dataset["document_id"],
-                owner_id=dataset["owner_id"],
-                now=now,
-            )
+            gate = check_user_document_gate(db, dataset["owner_id"])
+
+            if gate is not None:
+                if job_id is None:
+                    return RepositoryResult(
+                        status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
+                    )
+
+                blocked_status = check_admitted_job_access(
+                    db=db,
+                    owner_id=dataset["owner_id"],
+                    document_id=dataset["document_id"],
+                    job_id=job_id,
+                    allowed_statuses=("running",),
+                )
+            else:
+                blocked_status = check_document_write_access(
+                    db=db,
+                    document_id=dataset["document_id"],
+                    owner_id=dataset["owner_id"],
+                    now=resolve_now(now),
+                )
 
             if blocked_status is not None:
                 return RepositoryResult(status=blocked_status)

@@ -6,7 +6,10 @@ from core.database import get_db
 from repositories.document_write_contracts import (
     DocumentWriteStatus,
     RepositoryResult,
+    check_admitted_job_access,
     check_document_write_access,
+    check_user_document_gate,
+    resolve_now,
 )
 
 
@@ -21,10 +24,12 @@ class ChunkLookupResult:
 class ChunkRepository:
     """Database operations for document chunks."""
 
+
     def create_many(
         self,
         chunks: list[dict[str, Any]],
-        now: str,
+        now: str | None = None,
+        job_id: str | None = None,
     ) -> RepositoryResult[list[dict[str, Any]]]:
         if not chunks:
             return RepositoryResult(
@@ -47,12 +52,28 @@ class ChunkRepository:
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
 
-            blocked_status = check_document_write_access(
-                db=db,
-                document_id=document_id,
-                owner_id=owner_id,
-                now=now,
-            )
+            gate = check_user_document_gate(db, owner_id)
+
+            if gate is not None:
+                if job_id is None:
+                    return RepositoryResult(
+                        status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
+                    )
+
+                blocked_status = check_admitted_job_access(
+                    db=db,
+                    owner_id=owner_id,
+                    document_id=document_id,
+                    job_id=job_id,
+                    allowed_statuses=("running",),
+                )
+            else:
+                blocked_status = check_document_write_access(
+                    db=db,
+                    document_id=document_id,
+                    owner_id=owner_id,
+                    now=resolve_now(now),
+                )
 
             if blocked_status is not None:
                 return RepositoryResult(status=blocked_status)
@@ -107,8 +128,31 @@ class ChunkRepository:
         self,
         document_id: str,
         owner_id: str,
-    ) -> int:
+        operation_id: str,
+    ) -> RepositoryResult[int]:
+        """Delete chunks only under the active, fenced deletion operation."""
         with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            authorized = db.execute(
+                """
+                SELECT 1
+                FROM user_document_gates AS g
+                JOIN document_locks AS l
+                  ON l.owner_id = g.owner_id
+                 AND l.operation_id = g.operation_id
+                WHERE g.owner_id = ?
+                  AND g.operation_id = ?
+                  AND g.state = 'fenced'
+                  AND l.document_id = ?
+                  AND l.purpose = 'execution'
+                """,
+                (owner_id, operation_id, document_id),
+            ).fetchone()
+            if authorized is None:
+                return RepositoryResult(
+                    status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
+                )
+
             cursor = db.execute(
                 """
                 DELETE FROM chunks
@@ -116,8 +160,10 @@ class ChunkRepository:
                 """,
                 (document_id, owner_id),
             )
-
-            return cursor.rowcount
+            return RepositoryResult(
+                status=DocumentWriteStatus.UPDATED,
+                data=cursor.rowcount,
+            )
 
     def lookup_by_ids(
         self,

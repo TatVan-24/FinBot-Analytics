@@ -73,7 +73,8 @@ def test_dataset_crud_and_owner_isolation(
     repo = repositories["dataset"]
     created = repo.create(sample_dataset)
 
-    assert created["id"] == sample_dataset["id"]
+    assert created.status == DocumentWriteStatus.CREATED
+    assert created.data["id"] == sample_dataset["id"]
 
     assert repo.get_by_id(
         sample_dataset["id"], "another-user"
@@ -107,7 +108,9 @@ def test_ingestion_job_create_list_and_update(
     }
 
     created = repo.create(job)
-    assert created["status"] == "queued"
+
+    assert created.status == DocumentWriteStatus.CREATED
+    assert created.data["status"] == "queued"
     assert len(repo.list("test-user", status="queued")) >= 1
     assert repo.get_by_id(job["id"], "another-user") is None
 
@@ -118,20 +121,27 @@ def test_ingestion_job_create_list_and_update(
         updated_at=now,
         started_at=now,
         increment_attempt=True,
+        document_id=job["document_id"],
+        expected_status="queued",
     )
 
-    assert updated is True
+    assert updated.status == DocumentWriteStatus.UPDATED
+    assert updated.data["status"] == "running"
 
     result = repo.get_by_id(job["id"], "test-user")
     assert result["status"] == "running"
     assert result["attempt"] == 1
 
-    assert repo.update_status(
+    result = repo.update_status(
         job_id=job["id"],
         owner_id="another-user",
+        document_id=job["document_id"],
         status="failed",
+        expected_status="running",
         updated_at=now,
-    ) is False
+    )
+
+    assert result.status == DocumentWriteStatus.JOB_NOT_FOUND
 
 
 def test_chunk_create_get_and_delete(
@@ -156,8 +166,9 @@ def test_chunk_create_get_and_delete(
 
     created = repo.create_many(chunks)
 
-    assert len(created) == 2
-    assert [item["chunk_index"] for item in created] == [0, 1]
+    assert created.status == DocumentWriteStatus.CREATED
+    assert len(created.data) == 2
+    assert [item["chunk_index"] for item in created.data] == [0, 1]
 
     assert len(
         repo.get_by_document(source_document["id"], "test-user")
@@ -168,18 +179,28 @@ def test_chunk_create_get_and_delete(
     ) == []
 
     assert repo.delete_by_document(
-        source_document["id"], "another-user"
-    ) == 0
+        source_document["id"],
+        "another-user",
+        "operation-without-gate",
+    ).status == DocumentWriteStatus.USER_DOCUMENTS_LOCKED
 
     assert repo.delete_by_document(
-        source_document["id"], "test-user"
-    ) == 2
+        source_document["id"],
+        "test-user",
+        "operation-without-gate",
+    ).status == DocumentWriteStatus.USER_DOCUMENTS_LOCKED
 
+    assert len(
+        repo.get_by_document(source_document["id"], "test-user")
+    ) == 2
 
 def test_analysis_run_create_list_and_update(
     repositories, sample_dataset
 ):
-    dataset = repositories["dataset"].create(sample_dataset)
+    dataset_result = repositories["dataset"].create(sample_dataset)
+
+    assert dataset_result.status == DocumentWriteStatus.CREATED
+    dataset = dataset_result.data
     repo = repositories["analysis"]
     now = datetime.now(timezone.utc).isoformat()
 
@@ -530,10 +551,10 @@ def test_running_job_can_finish_after_document_lock(
         "owner_id": source_document["owner_id"],
         "document_id": source_document["id"],
         "job_type": "KNOWLEDGE_INDEXING",
-        "status": IngestionJobStatus.RUNNING.value,
-        "attempt": 1,
+        "status": IngestionJobStatus.QUEUED.value,
+        "attempt": 0,
         "error_message": None,
-        "started_at": now,
+        "started_at": None,
         "completed_at": None,
         "created_at": now,
         "updated_at": now,
@@ -541,6 +562,20 @@ def test_running_job_can_finish_after_document_lock(
 
     created = repositories["job"].create(job, now=now)
     assert created.status == DocumentWriteStatus.CREATED
+
+    claimed = repositories["job"].update_status(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        status=IngestionJobStatus.RUNNING.value,
+        expected_status=IngestionJobStatus.QUEUED.value,
+        updated_at=now,
+        now=now,
+        started_at=now,
+        increment_attempt=True,
+    )
+
+    assert claimed.status == DocumentWriteStatus.UPDATED
 
     lock = repositories["lock"].acquire_confirmation_lock(
         document_id=source_document["id"],

@@ -31,13 +31,13 @@ def client(tmp_path, monkeypatch):
 def test_upload_document(client):
     response = client.post(
         "/api/v1/documents",
-        files={"file": ("report.pdf", b"Financial report", "application/pdf")},
+        files={"file": ("report.txt", b"Financial report", "text/plain")},
     )
 
     assert response.status_code == 201
     data = response.json()
-    assert data["filename"] == "report.pdf"
-    assert data["file_extension"] == "pdf"
+    assert data["filename"] == "report.txt"
+    assert data["file_extension"] == "txt"
     assert data["size_bytes"] == len(b"Financial report")
     assert "storage_key" not in data
     assert "owner_id" not in data
@@ -46,7 +46,7 @@ def test_upload_document(client):
 def test_list_documents(client):
     client.post(
         "/api/v1/documents",
-        files={"file": ("report.pdf", b"Report", "application/pdf")},
+        files={"file": ("report.txt", b"Report", "text/plain")},
     )
 
     response = client.get("/api/v1/documents")
@@ -60,7 +60,7 @@ def test_list_documents(client):
 def test_get_document(client):
     upload = client.post(
         "/api/v1/documents",
-        files={"file": ("report.pdf", b"Report", "application/pdf")},
+        files={"file": ("report.txt", b"Report", "text/plain")},
     )
     document_id = upload.json()["id"]
 
@@ -70,23 +70,40 @@ def test_get_document(client):
     assert response.json()["id"] == document_id
 
 
-def test_delete_document(client):
+def test_delete_document_requires_valid_confirmation(client):
     upload = client.post(
         "/api/v1/documents",
-        files={"file": ("report.pdf", b"Report", "application/pdf")},
+        files={"file": ("report.txt", b"Report", "text/plain")},
     )
     document_id = upload.json()["id"]
 
-    response = client.delete(f"/api/v1/documents/{document_id}")
+    confirmation = client.post(
+        f"/api/v1/documents/{document_id}/deletion-confirmation"
+    )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "id": document_id,
-        "deleted": True,
-    }
+    assert confirmation.status_code == 200
+    lock_token = confirmation.json()["lock_token"]
 
+    response = client.request(
+        "DELETE",
+        f"/api/v1/documents/{document_id}",
+        json={"lock_token": "invalid-token"},
+    )
+
+    assert response.status_code == 409
+
+    # Invalid token must not remove the document.
     listing = client.get("/api/v1/documents")
-    assert listing.json()["total"] == 0
+    assert listing.json()["total"] == 1
+
+    cancelled = client.request(
+        "DELETE",
+        f"/api/v1/documents/{document_id}/deletion-confirmation",
+        json={"lock_token": lock_token},
+    )
+
+    assert cancelled.status_code == 200
+    assert cancelled.json()["released"] is True
 
 
 def test_get_nonexistent_document(client):
@@ -102,3 +119,23 @@ def test_upload_unsupported_file(client):
     )
 
     assert response.status_code == 422
+
+@pytest.mark.parametrize(
+    "filename,content_type",
+    [
+        ("report.csv", "text/csv"),
+        ("report.pdf", "application/pdf"),
+    ],
+)
+def test_upload_formats_without_pipeline_are_rejected(
+    client,
+    filename,
+    content_type,
+):
+    response = client.post(
+        "/api/v1/documents",
+        files={"file": (filename, b"test content", content_type)},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "UNSUPPORTED_FILE_TYPE"

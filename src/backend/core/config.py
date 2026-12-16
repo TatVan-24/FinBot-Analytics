@@ -1,7 +1,11 @@
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 class Settings(BaseSettings):
@@ -10,6 +14,10 @@ class Settings(BaseSettings):
     environment: str = "local"
 
     cors_origins: list[str] = ["http://localhost:5173"]
+
+    archive_directory: Path = BACKEND_DIR / "storage" / "archives"
+    upload_directory: Path = BACKEND_DIR / "storage" / "uploads"
+    max_upload_size_bytes: int = 10 * 1024 * 1024
 
     model_config = SettingsConfigDict(
         env_file=".env",

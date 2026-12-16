@@ -88,27 +88,25 @@ def test_get_document_not_found(service, repository):
     assert exc.value.status_code == 404
 
 
-def test_delete_document_success(service, repository, storage):
+def test_delete_document_requires_confirmation(service, repository, storage):
     repository.get_by_id.return_value = {
         "id": "doc-1",
         "owner_id": "user-1",
         "storage_key": "abc123.pdf",
     }
-    repository.delete.return_value = True
 
-    result = service.delete_document("doc-1", "user-1")
+    with pytest.raises(AppException) as exc:
+        service.delete_document("doc-1", "user-1")
 
-    assert result == {"id": "doc-1", "deleted": True}
+    assert exc.value.status_code == 409
+    assert exc.value.code == "DELETION_CONFIRMATION_REQUIRED"
 
     repository.get_by_id.assert_called_once_with(
         document_id="doc-1",
         owner_id="user-1",
     )
-    repository.delete.assert_called_once_with(
-        document_id="doc-1",
-        owner_id="user-1",
-    )
-    storage.delete.assert_called_once_with("abc123.pdf")
+    repository.delete.assert_not_called()
+    storage.delete.assert_not_called()
 
 
 def test_delete_document_not_found(service, repository):
@@ -118,3 +116,15 @@ def test_delete_document_not_found(service, repository):
         service.delete_document("doc-1", "user-1")
 
     assert exc.value.status_code == 404
+
+
+
+def test_delete_document_not_found(service, repository, storage):
+    repository.get_by_id.return_value = None
+
+    with pytest.raises(AppException) as exc:
+        service.delete_document("doc-1", "user-1")
+
+    assert exc.value.status_code == 404
+    repository.delete.assert_not_called()
+    storage.delete.assert_not_called()

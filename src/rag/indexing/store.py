@@ -348,6 +348,28 @@ class SQLiteIndexStore:
         finally:
             connection.close()
 
+
+    def delete_by_document(self, document_id: str) -> int:
+        """Purge a document's vectors from every generation idempotently."""
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must not be empty")
+
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "DELETE FROM indexed_chunks WHERE document_id = ?",
+                (document_id,),
+            )
+            deleted = cursor.rowcount
+            connection.commit()
+            return deleted
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def count(self, generation_id: str) -> int:
         self._validate_generation_id(generation_id)
 
