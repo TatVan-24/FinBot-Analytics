@@ -138,4 +138,4 @@ def test_upload_formats_without_pipeline_are_rejected(
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"]["code"] == "UNSUPPORTED_FILE_TYPE"
+    assert response.json()["error"]["code"] == "UNSUPPORTED_FILE_TYPE"

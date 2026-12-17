@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 import core.database as database
@@ -80,7 +82,7 @@ def test_upload_rejects_empty_file(service):
     with pytest.raises(AppException) as exc:
         service.upload_document(
             owner_id="user-1",
-            filename="empty.pdf",
+            filename="empty.txt",
             content=b"",
         )
 
@@ -91,7 +93,7 @@ def test_upload_rejects_file_over_10mb(service):
     with pytest.raises(AppException) as exc:
         service.upload_document(
             owner_id="user-1",
-            filename="large.pdf",
+            filename="large.txt",
             content=b"x" * (10 * 1024 * 1024 + 1),
         )
 
@@ -123,7 +125,7 @@ def test_direct_delete_requires_confirmation_and_preserves_data(service):
 def test_user_cannot_delete_another_users_document(service):
     document = service.upload_document(
         owner_id="user-1",
-        filename="private.pdf",
+        filename="private.txt",
         content=b"Private content",
     )
 
@@ -227,6 +229,7 @@ def test_document_and_job_creation_roll_back_together_on_job_insert_failure(
         "completed_at": None,
         "created_at": now,
         "updated_at": now,
+        "admitted_operation_id": None,
     }
     IngestionJobRepository().create(existing_job, now=now)
 
@@ -245,6 +248,7 @@ def test_document_and_job_creation_roll_back_together_on_job_insert_failure(
     job = {
         **existing_job,
         "document_id": document_id,
+        "admitted_operation_id": None,
         "created_at": now,
         "updated_at": now,
     }
