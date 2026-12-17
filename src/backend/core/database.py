@@ -1004,3 +1004,60 @@ def init_db() -> None:
                 INSERT INTO schema_migrations (version, applied_at)
                 VALUES (11, datetime('now'))
             """)
+
+        # Migration v12: add ingestion job claim identity.
+        migration_v12 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 12"
+        ).fetchone()
+
+        if migration_v12 is None:
+            job_columns = {
+                row["name"]
+                for row in db.execute(
+                    "PRAGMA table_info(ingestion_jobs)"
+                ).fetchall()
+            }
+
+            if "claim_generation" not in job_columns:
+                db.execute("""
+                    ALTER TABLE ingestion_jobs
+                    ADD COLUMN claim_generation INTEGER NOT NULL
+                        DEFAULT 0
+                        CHECK (claim_generation >= 0)
+                """)
+
+            if "claim_id" not in job_columns:
+                db.execute("""
+                    ALTER TABLE ingestion_jobs
+                    ADD COLUMN claim_id TEXT
+                """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (12, datetime('now'))
+            """)
+
+
+        # Migration v13: add ingestion job lease expiration.
+        migration_v13 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 13"
+        ).fetchone()
+
+        if migration_v13 is None:
+            job_columns = {
+                row["name"]
+                for row in db.execute(
+                    "PRAGMA table_info(ingestion_jobs)"
+                ).fetchall()
+            }
+
+            if "lease_expires_at" not in job_columns:
+                db.execute("""
+                    ALTER TABLE ingestion_jobs
+                    ADD COLUMN lease_expires_at TEXT
+                """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (13, datetime('now'))
+            """)
