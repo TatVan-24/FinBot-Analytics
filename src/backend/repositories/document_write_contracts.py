@@ -228,3 +228,41 @@ def check_admitted_job_access(
         return DocumentWriteStatus.USER_DOCUMENTS_LOCKED
 
     return None
+
+
+def check_ingestion_claim_access(
+    db: sqlite3.Connection,
+    job_id: str,
+    owner_id: str,
+    claim_generation: int,
+    claim_id: str,
+    now: str,
+) -> DocumentWriteStatus | None:
+    """
+    Validate the current claim identity and its unexpired lease.
+
+    Strict expiration: lease_expires_at must be greater than now.
+    Caller must execute this check inside the same write transaction.
+    """
+    row = db.execute(
+        """
+        SELECT claim_generation, claim_id, lease_expires_at
+        FROM ingestion_jobs
+        WHERE id = ? AND owner_id = ?
+        """,
+        (job_id, owner_id),
+    ).fetchone()
+
+    if row is None:
+        return DocumentWriteStatus.JOB_NOT_FOUND
+
+    if (
+        row["claim_id"] is None
+        or row["claim_id"] != claim_id
+        or row["claim_generation"] != claim_generation
+        or row["lease_expires_at"] is None
+        or row["lease_expires_at"] <= now
+    ):
+        return DocumentWriteStatus.INVALID_TRANSITION
+
+    return None

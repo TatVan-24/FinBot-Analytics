@@ -12,9 +12,6 @@ from repositories.document_ingestion_repository import (
 from repositories.document_write_contracts import DocumentWriteStatus
 from core.config import get_settings
 
-MAX_FILE_SIZE_BYTES = get_settings().max_upload_size_bytes
-
-
 SUPPORTED_EXTENSIONS = {"txt", "md"}
 
 DOCUMENT_STATUSES = {
@@ -23,9 +20,6 @@ DOCUMENT_STATUSES = {
     "ready",
     "failed",
 }
-
-MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
-
 
 class DocumentService:
     def __init__(
@@ -70,7 +64,6 @@ class DocumentService:
                 code="EMPTY_FILE",
                 message="Uploaded file is empty.",
             )
-
 
         max_file_size_bytes = get_settings().max_upload_size_bytes
 
