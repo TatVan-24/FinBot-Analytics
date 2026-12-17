@@ -104,3 +104,6 @@ Thumbs.db
 *.zip
 backup_before_finbot_ui/
 idea/
+
+_integration_backup_deletion_purge_20261216_113219/
+*.txt
