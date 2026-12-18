@@ -19,8 +19,16 @@ from repositories.document_write_contracts import (
 from core.database import get_db, init_db
 
 @pytest.fixture
-def repositories():
+def repositories(tmp_path, monkeypatch):
+    test_database = tmp_path / "test_app.db"
+
+    monkeypatch.setattr(
+        "core.database.DATABASE_PATH",
+        test_database,
+    )
+
     init_db()
+
     return {
         "document": DocumentRepository(),
         "dataset": DatasetRepository(),
