@@ -1061,3 +1061,27 @@ def init_db() -> None:
                 INSERT INTO schema_migrations (version, applied_at)
                 VALUES (13, datetime('now'))
             """)
+
+        # Migration v14: add atomic Stage 1 completion checkpoint.
+        migration_v14 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 14"
+        ).fetchone()
+
+        if migration_v14 is None:
+            job_columns = {
+                row["name"]
+                for row in db.execute(
+                    "PRAGMA table_info(ingestion_jobs)"
+                ).fetchall()
+            }
+
+            if "stage1_completed_at" not in job_columns:
+                db.execute("""
+                    ALTER TABLE ingestion_jobs
+                    ADD COLUMN stage1_completed_at TEXT
+                """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (14, datetime('now'))
+            """)
