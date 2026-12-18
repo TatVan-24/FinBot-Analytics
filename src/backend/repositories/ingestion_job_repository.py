@@ -98,6 +98,87 @@ class IngestionJobRepository:
 
             return dict(row) if row else None
 
+    def validate_claim(
+        self,
+        job_id: str,
+        owner_id: str,
+        claim_generation: int,
+        claim_id: str,
+        now: str | None = None,
+    ) -> RepositoryResult[dict[str, Any]]:
+        """
+        Validate a running ingestion claim before Stage 1 processing.
+
+        This is an early authorization check, not a commit authorization.
+        complete_stage1() must revalidate the claim and admission state
+        inside its own transaction.
+        """
+        checked_at = resolve_now(now)
+
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+
+            job = db.execute(
+                """
+                SELECT *
+                FROM ingestion_jobs
+                WHERE id = ? AND owner_id = ?
+                """,
+                (job_id, owner_id),
+            ).fetchone()
+
+            if job is None:
+                return RepositoryResult(
+                    status=DocumentWriteStatus.JOB_NOT_FOUND
+                )
+
+            job_data = dict(job)
+
+            if job_data["status"] != IngestionJobStatus.RUNNING.value:
+                return RepositoryResult(
+                    status=DocumentWriteStatus.INVALID_TRANSITION
+                )
+
+            blocked_status = check_ingestion_claim_access(
+                db=db,
+                job_id=job_id,
+                owner_id=owner_id,
+                claim_generation=claim_generation,
+                claim_id=claim_id,
+                now=checked_at,
+            )
+
+            if blocked_status is not None:
+                return RepositoryResult(status=blocked_status)
+
+            gate = check_user_document_gate(db, owner_id)
+
+            if gate is None:
+                blocked_status = check_document_write_access(
+                    db=db,
+                    document_id=job_data["document_id"],
+                    owner_id=owner_id,
+                    now=checked_at,
+                )
+            else:
+                blocked_status = check_admitted_job_access(
+                    db=db,
+                    owner_id=owner_id,
+                    document_id=job_data["document_id"],
+                    job_id=job_id,
+                    allowed_statuses=(
+                        IngestionJobStatus.RUNNING.value,
+                    ),
+                )
+
+            if blocked_status is not None:
+                return RepositoryResult(status=blocked_status)
+
+            return RepositoryResult(
+                status=DocumentWriteStatus.VALIDATED,
+                data=job_data,
+            )
+
     def list(
         self,
         owner_id: str,
