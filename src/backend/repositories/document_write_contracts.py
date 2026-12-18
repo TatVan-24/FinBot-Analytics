@@ -12,12 +12,14 @@ T = TypeVar("T")
 class DocumentWriteStatus(str, Enum):
     CREATED = "created"
     UPDATED = "updated"
+    VALIDATED = "validated"
     DOCUMENT_NOT_FOUND = "document_not_found"
     DOCUMENT_LOCKED = "document_locked"
     INVALID_INPUT = "invalid_input"
     INVALID_TRANSITION = "invalid_transition"
     JOB_NOT_FOUND = "job_not_found"
     USER_DOCUMENTS_LOCKED = "user_documents_locked"
+    ALREADY_COMPLETED = "already_completed"
 
 
 class DocumentLockPurpose(str, Enum):
