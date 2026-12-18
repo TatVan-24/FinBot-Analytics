@@ -40,7 +40,7 @@ src/backend/storage/
 
 
 **/test/
-**/tests/
+# **/tests/
 
 # Build & Distribution
 build/
