@@ -273,3 +273,7 @@ export function createMessage(conversationId, {
     }
   );
 }
+
+export function getCurrentProcessingGate() {
+  return requestJson("/conversations/current/processing-gate");
+}
