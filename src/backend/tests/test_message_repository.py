@@ -289,3 +289,112 @@ def test_wrong_conversation_owner_is_rejected(repository):
         ).fetchone()["total"]
 
     assert count == 0
+
+
+def insert_ingestion_job(
+    job_id="job-1",
+    owner_id="user-1",
+    document_id="doc-1",
+    status="queued",
+):
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO ingestion_jobs (
+                id, owner_id, document_id, job_type,
+                status, attempt, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                owner_id,
+                document_id,
+                "document_ingestion",
+                status,
+                0,
+                NOW,
+                NOW,
+            ),
+        )
+
+
+def test_active_ingestion_job_blocks_message(repository):
+    insert_ingestion_job()
+
+    result = write_message(repository)
+
+    assert result.status == MessageWriteStatus.PROCESSING_GATE_CLOSED
+
+    with get_db() as db:
+        count = db.execute(
+            "SELECT COUNT(*) AS total FROM messages"
+        ).fetchone()["total"]
+
+    assert count == 0
+
+
+def test_running_ingestion_job_blocks_message(repository):
+    insert_ingestion_job(status="running")
+
+    result = write_message(repository)
+
+    assert result.status == MessageWriteStatus.PROCESSING_GATE_CLOSED
+
+
+def test_terminal_ingestion_job_does_not_block_message(repository):
+    insert_ingestion_job(status="failed")
+
+    result = write_message(repository)
+
+    assert result.status == MessageWriteStatus.CREATED
+
+
+def test_processing_gate_is_owner_scoped(repository):
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO documents (
+                id, owner_id, filename, file_extension,
+                content_type, size_bytes, storage_key,
+                status, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "doc-2",
+                "user-2",
+                "other.txt",
+                ".txt",
+                "text/plain",
+                100,
+                "storage/doc-2",
+                "ready",
+                NOW,
+                NOW,
+            ),
+        )
+
+    insert_ingestion_job(
+        owner_id="user-2",
+        document_id="doc-2",
+    )
+
+    state = repository.get_processing_gate_status("user-1")
+
+    assert state == {
+        "is_locked": False,
+        "active_job_count": 0,
+    }
+
+
+def test_processing_gate_counts_all_active_jobs(repository):
+    insert_ingestion_job(job_id="job-1", status="queued")
+    insert_ingestion_job(job_id="job-2", status="running")
+
+    state = repository.get_processing_gate_status("user-1")
+
+    assert state == {
+        "is_locked": True,
+        "active_job_count": 2,
+    }
