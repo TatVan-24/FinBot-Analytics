@@ -135,3 +135,10 @@ def list_messages(
         limit=limit,
         offset=offset,
     )
+
+@router.get("/current/processing-gate")
+def get_current_processing_gate(
+    owner_id: str = Depends(get_current_user_id),
+    service: ConversationService = Depends(get_conversation_service),
+):
+    return service.get_processing_gate(owner_id)
