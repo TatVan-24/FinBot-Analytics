@@ -11,6 +11,10 @@ from repositories.document_ingestion_repository import (
 )
 from repositories.document_write_contracts import DocumentWriteStatus
 from core.config import get_settings
+from core.transaction import (
+    TransactionConnectionCloseError,
+    TransactionOutcomeUnknownError,
+)
 
 SUPPORTED_EXTENSIONS = {"txt", "md"}
 
@@ -141,7 +145,16 @@ class DocumentService:
 
             raise AppException(status_code, code, message)
 
+        except (
+            TransactionOutcomeUnknownError,
+            TransactionConnectionCloseError,
+        ):
+            # DB outcome is uncertain, or commit succeeded.
+            # Preserve the file to avoid a dangling database record.
+            raise
+
         except Exception:
+            # The transaction did not commit, or the workflow was rejected.
             self.storage.delete(storage_key)
             raise
 
