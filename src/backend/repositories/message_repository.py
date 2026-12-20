@@ -5,6 +5,7 @@ from typing import Any
 
 from core.database import get_db
 
+PROCESSING_GATE_CLOSED = "processing_gate_closed"
 
 class MessageWriteStatus(str, Enum):
     CREATED = "created"
@@ -12,6 +13,7 @@ class MessageWriteStatus(str, Enum):
     DOCUMENT_NOT_FOUND = "document_not_found"
     DOCUMENT_LOCKED = "document_locked"
     ACTIVE_CONTEXT_NOT_FOUND = "active_context_not_found"
+    PROCESSING_GATE_CLOSED = "processing_gate_closed"
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,21 @@ class MessageRepository:
                 return MessageWriteResult(
                     status=MessageWriteStatus.CONVERSATION_NOT_FOUND
                 )
+
+            active_jobs = db.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM ingestion_jobs
+                WHERE owner_id = ?
+                AND status IN ('queued', 'running')
+                """,
+                (owner_id,),
+            ).fetchone()["total"]
+
+            if active_jobs > 0:
+                return MessageWriteResult(
+                    status=MessageWriteStatus.PROCESSING_GATE_CLOSED
+                )            
 
             for document_id in attachment_document_ids:
                 document = db.execute(
@@ -188,3 +205,22 @@ class MessageRepository:
             ).fetchone()
 
             return row["total"]
+
+    def get_processing_gate_status(self, owner_id: str) -> dict[str, Any]:
+        with get_db() as db:
+            row = db.execute(
+                """
+                SELECT COUNT(*) AS active_job_count
+                FROM ingestion_jobs
+                WHERE owner_id = ?
+                AND status IN ('queued', 'running')
+                """,
+                (owner_id,),
+            ).fetchone()
+
+        active_job_count = int(row["active_job_count"])
+
+        return {
+            "is_locked": active_job_count > 0,
+            "active_job_count": active_job_count,
+        }
