@@ -18,7 +18,6 @@ from core.database import get_db
 
 MESSAGE_ROLES = {"user", "assistant", "system"}
 
-
 class ConversationService:
     def __init__(
         self,
@@ -32,6 +31,9 @@ class ConversationService:
             message_repository or MessageRepository()   
         )
 
+    def get_processing_gate(self, owner_id):
+        return self.message_repository.get_processing_gate_status(owner_id)
+    
     @staticmethod
     def _now():
         return datetime.now(timezone.utc).isoformat()
@@ -343,11 +345,19 @@ class ConversationService:
                 "An attached document is locked for deletion.",
             )
 
+        
         if result.status == MessageWriteStatus.ACTIVE_CONTEXT_NOT_FOUND:
             raise AppException(
                 409,
                 "ACTIVE_CONTEXT_NOT_FOUND",
                 "No active context segment exists.",
+            )
+
+        if result.status == MessageWriteStatus.PROCESSING_GATE_CLOSED:
+            raise AppException(
+                409,
+                "PROCESSING_GATE_CLOSED",
+                "Document ingestion is in progress. Please wait before sending a message.",
             )
 
         if result.status != MessageWriteStatus.CREATED or result.message is None:
