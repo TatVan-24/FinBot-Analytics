@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
     createMessage,
     getCurrentConversation,
+    getCurrentProcessingGate,
     getDocument,
     resetCurrentContext,
     uploadDocument,
@@ -97,6 +98,29 @@ export default function Analyze() {
     const artifact = null;
     const [artifactTab, setArtifactTab] = useState("preview");
 
+    const [processingGate, setProcessingGate] = useState(null);
+
+    const refreshProcessingGate = useCallback(async () => {
+        try {
+            const result = await getCurrentProcessingGate();
+
+            if (
+                !result ||
+                typeof result.is_locked !== "boolean" ||
+                !Number.isInteger(result.active_job_count) ||
+                result.active_job_count < 0
+            ) {
+                throw new Error("Invalid processing gate response.");
+            }
+
+            setProcessingGate(result);
+            return result;
+        } catch {
+            setProcessingGate(null);
+            return null;
+        }
+    }, []);
+
     const hydrateConversation = useCallback(async (data) => {
         const normalized = await Promise.all((data.messages ?? []).map(async (raw) => {
             const message = normalizeMessage(raw);
@@ -115,27 +139,75 @@ export default function Analyze() {
         setMessages(normalized);
     }, []);
 
-    useEffect(() => {
-        let cancelled = false;
-        async function initialize() {
-            try {
-                const data = await getCurrentConversation();
-                if (!cancelled) {
-                    await hydrateConversation(data);
-                    setBackendStatus("Backend connected");
-                }
-            } catch (error) {
-                if (!cancelled) {
-                    setLocalNotice(`Could not load conversation: ${error.message}`);
-                    setBackendStatus("Backend unavailable");
-                }
-            } finally {
-                if (!cancelled) setIsLoading(false);
-            }
+ 
+  // Initialize current conversation.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function initialize() {
+      try {
+        const data = await getCurrentConversation();
+
+        if (!cancelled) {
+          await hydrateConversation(data);
+          setBackendStatus("Backend connected");
         }
-        initialize();
-        return () => { cancelled = true; };
-    }, [hydrateConversation]);
+      } catch (error) {
+        if (!cancelled) {
+          setLocalNotice(`Could not load conversation: ${error.message}`);
+          setBackendStatus("Backend unavailable");
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    initialize();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateConversation]);
+
+  // Poll processing gate while locked; refresh when the window regains focus.
+  useEffect(() => {
+    let cancelled = false;
+    let intervalId = null;
+
+    async function checkGate() {
+      if (cancelled) return;
+
+      await refreshProcessingGate();
+    }
+
+    function handleFocus() {
+      checkGate();
+    }
+
+    checkGate();
+
+    window.addEventListener("focus", handleFocus);
+
+    if (processingGate === null || processingGate.is_locked) {
+      intervalId = window.setInterval(checkGate, 3000);
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", handleFocus);
+
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+    };
+  }, [processingGate, refreshProcessingGate]);
+
+  // Keep the latest message visible.
+  useEffect(() => {
+    conversationEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
     useEffect(() => {
         conversationEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -149,7 +221,15 @@ export default function Analyze() {
     async function handleSubmit(event) {
         event.preventDefault();
         const content = prompt.trim();
-        if ((!content && !selectedFile) || isSending || !conversation) return;
+        if (
+            (!content && !selectedFile) ||
+            isSending ||
+            !conversation ||
+            !processingGate ||
+            processingGate.is_locked
+        ) {
+            return;
+        }
         setIsSending(true);
         setLocalNotice("");
         try {
@@ -174,6 +254,7 @@ export default function Analyze() {
             setConversation(latest);
             setActiveContext(latest.active_context ?? null);
         } catch (error) {
+            await refreshProcessingGate();
             setLocalNotice(`Could not send message: ${error.message}`);
         } finally {
             setIsSending(false);
@@ -224,6 +305,19 @@ export default function Analyze() {
                 </div>
 
                 <div className="analyze-composer-area">
+                    {processingGate?.is_locked && (
+                        <div className="local-notice">
+                            Đang xử lý {processingGate.active_job_count} tài liệu.
+                            Bạn vẫn có thể soạn tin nhắn; chức năng gửi sẽ mở lại khi xử lý hoàn tất.
+                        </div>
+                    )}
+
+                    {processingGate === null && (
+                        <div className="local-notice">
+                            Chưa xác minh được trạng thái xử lý. Chức năng gửi đang tạm khóa.
+                        </div>
+                    )}
+
                     {localNotice && <div className="local-notice">{localNotice}</div>}
                     {selectedFile && <div className="selected-file"><Icon name="file" size={15} /><span>{selectedFile.name}</span><button type="button" onClick={() => { setSelectedFile(null); if (fileInputRef.current) fileInputRef.current.value = ""; }} aria-label="Remove attachment">×</button></div>}
                     <form className="analyze-composer" onSubmit={handleSubmit}>
@@ -234,7 +328,7 @@ export default function Analyze() {
                                 <button type="button" className="composer-tool" onClick={() => fileInputRef.current?.click()} disabled={isSending}><Icon name="paperclip" size={17} /><span>Attach</span></button>
                                 <button type="button" className={`composer-tool ${webSearch ? "tool-active" : ""}`} onClick={() => setWebSearch((value) => !value)} aria-pressed={webSearch} disabled={isSending}><Icon name="search" size={16} /><span>Web Search</span></button>
                             </div>
-                            <button type="submit" className="send-button" disabled={(!prompt.trim() && !selectedFile) || isSending || !conversation} aria-label="Send message"><Icon name="send" size={17} /></button>
+                            <button type="submit" className="send-button" disabled={(!prompt.trim() && !selectedFile) || isSending || !conversation || !processingGate || processingGate.is_locked} aria-label="Send message"><Icon name="send" size={17} /></button>
                         </div>
                     </form>
                     <p className="composer-disclaimer">{isSending ? "Sending message..." : "Messages and attachments are saved to your conversation."}</p>
