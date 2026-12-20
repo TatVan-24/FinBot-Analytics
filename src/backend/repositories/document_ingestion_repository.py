@@ -1,7 +1,6 @@
 
 from typing import Any
 
-from core.database import get_db
 from repositories.document_write_contracts import (
     DocumentWriteStatus,
     IngestionJobStatus,
@@ -10,11 +9,18 @@ from repositories.document_write_contracts import (
     check_user_document_gate,
     resolve_now,
 )
-
+from core.transaction import TransactionCoordinator
 
 class DocumentIngestionRepository:
     """Atomically create document metadata and its ingestion job."""
 
+    def __init__(
+        self,
+        transaction_coordinator: TransactionCoordinator | None = None,
+    ):
+        self.transaction_coordinator = (
+            transaction_coordinator or TransactionCoordinator()
+        )
     def create_document_and_job(
         self,
         document: dict[str, Any],
@@ -49,8 +55,7 @@ class DocumentIngestionRepository:
 
         timestamp = resolve_now(now)
 
-        with get_db() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.transaction_coordinator.transaction() as db:
 
             # Reject new uploads while the owner's Documents gate is active.
             if check_user_document_gate(db, document["owner_id"]) is not None:
