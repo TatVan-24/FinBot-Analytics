@@ -399,3 +399,48 @@ def test_list_messages(
     assert result["total"] == 1
     assert len(result["items"]) == 1
     assert result["limit"] == 10
+
+
+def test_get_processing_gate_returns_repository_status(
+    service,
+    message_repository,
+):
+    expected = {
+        "is_locked": True,
+        "active_job_count": 2,
+    }
+    message_repository.get_processing_gate_status.return_value = expected
+
+    result = service.get_processing_gate("user-1")
+
+    assert result == expected
+    message_repository.get_processing_gate_status.assert_called_once_with(
+        "user-1"
+    )
+
+
+def test_create_message_rejects_closed_processing_gate(
+    service,
+    conversation_repository,
+    message_repository,
+):
+    conversation_repository.get_by_id.return_value = {
+        "id": "conv-1",
+        "owner_id": "user-1",
+    }
+    message_repository.create_in_active_segment.return_value = (
+        MessageWriteResult(
+            status=MessageWriteStatus.PROCESSING_GATE_CLOSED,
+        )
+    )
+
+    with pytest.raises(AppException) as exc:
+        service.create_message(
+            conversation_id="conv-1",
+            owner_id="user-1",
+            role="user",
+            content="Hello",
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.code == "PROCESSING_GATE_CLOSED"
