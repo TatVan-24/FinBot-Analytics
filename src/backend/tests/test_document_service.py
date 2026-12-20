@@ -7,7 +7,10 @@ import pytest
 from core.exceptions import AppException
 from repositories.document_write_contracts import DocumentWriteStatus
 from services.documents.service import DocumentService
-
+from core.transaction import (
+    TransactionConnectionCloseError,
+    TransactionOutcomeUnknownError,
+)
 
 @pytest.fixture
 def repository():
@@ -254,4 +257,41 @@ def test_delete_document_not_found(service, repository, storage):
 
     assert exc.value.status_code == 404
     repository.delete.assert_not_called()
+    storage.delete.assert_not_called()
+
+@pytest.mark.parametrize(
+    "transaction_error",
+    [
+        TransactionOutcomeUnknownError(
+            primary_error=RuntimeError("operation failed"),
+            rollback_error=RuntimeError("rollback failed"),
+        ),
+        TransactionConnectionCloseError(
+            "commit succeeded but close failed"
+        ),
+    ],
+)
+def test_upload_preserves_file_when_transaction_outcome_is_uncertain(
+    transaction_error,
+):
+    storage = Mock()
+    storage.save.return_value = "uploads/test.txt"
+
+    ingestion_repository = Mock()
+    ingestion_repository.create_document_and_job.side_effect = (
+        transaction_error
+    )
+
+    service = DocumentService(
+        storage=storage,
+        ingestion_repository=ingestion_repository,
+    )
+
+    with pytest.raises(type(transaction_error)):
+        service.upload_document(
+            owner_id="user-1",
+            filename="test.txt",
+            content=b"test content",
+        )
+
     storage.delete.assert_not_called()
