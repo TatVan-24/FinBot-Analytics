@@ -15,19 +15,28 @@ DATABASE_PATH = Path(
     )
 )
 
-
-@contextmanager
-def get_db() -> Iterator[sqlite3.Connection]:
-    """Open a database connection for one operation."""
+def create_connection() -> sqlite3.Connection:
+    """Create and configure a SQLite connection without managing its lifecycle."""
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(
         DATABASE_PATH,
         timeout=10,
     )
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA busy_timeout = 10000")
+
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
+        return connection
+    except Exception:
+        connection.close()
+        raise
+
+@contextmanager
+def get_db() -> Iterator[sqlite3.Connection]:
+    """Open a database connection for one operation."""
+    connection = create_connection()
 
     try:
         yield connection
@@ -37,7 +46,6 @@ def get_db() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         connection.close()
-
 
 def init_db() -> None:
     """Create database tables and indexes if they do not exist."""
