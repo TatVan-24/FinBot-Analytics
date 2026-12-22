@@ -1093,3 +1093,35 @@ def init_db() -> None:
                 INSERT INTO schema_migrations (version, applied_at)
                 VALUES (14, datetime('now'))
             """)
+
+        # Migration v15: persist terminal ingestion failure metadata.
+        migration_v15 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 15"
+        ).fetchone()
+
+        if migration_v15 is None:
+            job_columns = {
+                row["name"]
+                for row in db.execute(
+                    "PRAGMA table_info(ingestion_jobs)"
+                ).fetchall()
+            }
+
+            terminal_error_columns = {
+                "error_code": "TEXT",
+                "failed_stage": "TEXT",
+                "failed_at": "TEXT",
+                "failed_by": "TEXT",
+            }
+
+            for column_name, column_type in terminal_error_columns.items():
+                if column_name not in job_columns:
+                    db.execute(
+                        f"ALTER TABLE ingestion_jobs "
+                        f"ADD COLUMN {column_name} {column_type}"
+                    )
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (15, datetime('now'))
+            """)
