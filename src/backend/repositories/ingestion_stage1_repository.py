@@ -3,10 +3,11 @@ from typing import Any
 from core.database import get_db
 from repositories.document_write_contracts import (
     DocumentWriteStatus,
+    RepositoryReason,
     RepositoryResult,
     check_admitted_job_access,
     check_document_write_access,
-    check_ingestion_claim_access,
+    check_ingestion_claim_access_with_reason,
     check_user_document_gate,
     resolve_now,
 )
@@ -107,19 +108,26 @@ class IngestionStage1Repository:
                 or job["status"] != "running"
             ):
                 return RepositoryResult(
-                    status=DocumentWriteStatus.INVALID_TRANSITION
+                    status=DocumentWriteStatus.INVALID_TRANSITION,
+                    reason=RepositoryReason.INVALID_STATE,
                 )
 
-            blocked_status = check_ingestion_claim_access(
-                db=db,
-                job_id=job_id,
-                owner_id=owner_id,
-                claim_generation=claim_generation,
-                claim_id=claim_id,
-                now=checked_at,
+            blocked_status, blocked_reason = (
+                check_ingestion_claim_access_with_reason(
+                    db=db,
+                    job_id=job_id,
+                    owner_id=owner_id,
+                    claim_generation=claim_generation,
+                    claim_id=claim_id,
+                    now=checked_at,
+                )
             )
+
             if blocked_status is not None:
-                return RepositoryResult(status=blocked_status)
+                return RepositoryResult(
+                    status=blocked_status,
+                    reason=blocked_reason,
+                )
 
             gate = check_user_document_gate(db, owner_id)
 
@@ -182,7 +190,8 @@ class IngestionStage1Repository:
 
                 if not existing_matches:
                     return RepositoryResult(
-                        status=DocumentWriteStatus.INVALID_TRANSITION
+                        status=DocumentWriteStatus.INVALID_TRANSITION,
+                        reason=RepositoryReason.CHECKPOINT_CONFLICT,
                     )
 
                 return RepositoryResult(
@@ -231,7 +240,8 @@ class IngestionStage1Repository:
             if cursor.rowcount != 1:
                 db.rollback()
                 return RepositoryResult(
-                    status=DocumentWriteStatus.INVALID_TRANSITION
+                    status=DocumentWriteStatus.INVALID_TRANSITION,
+                    reason=RepositoryReason.INVALID_STATE,
                 )
 
             rows = db.execute(
