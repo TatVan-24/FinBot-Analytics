@@ -90,6 +90,7 @@ class SQLiteIndexStore:
         embedded_chunks: Sequence[EmbeddedChunk],
         *,
         generation_id: str,
+        lease_expires_at: str | None = None,
     ) -> None:
         self._validate_generation_id(generation_id)
 
@@ -153,6 +154,13 @@ class SQLiteIndexStore:
                 raise ValueError(
                     f"generation is not open for indexing: {generation_id}"
                 )
+
+            if lease_expires_at:
+                now_utc = datetime.now(timezone.utc).isoformat()
+                if lease_expires_at <= now_utc:
+                    raise ValueError(
+                        f"Lease expired at {lease_expires_at}. Write rejected."
+                    )
 
             connection.executemany("""
                 INSERT INTO indexed_chunks (
