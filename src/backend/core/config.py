@@ -24,6 +24,19 @@ class Settings(BaseSettings):
     ingestion_heartbeat_ratio: float = Field(default=0.25, gt=0, le=1)
     ingestion_max_attempts: int = Field(default=3, gt=0)
 
+    ingestion_worker_id: str | None = Field(default=None, min_length=1)
+    ingestion_worker_poll_interval_seconds: float = Field(
+        default=5.0,
+        gt=0,
+    )
+    ingestion_worker_drain_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0,
+    )
+    ingestion_worker_heartbeat_join_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0,
+    )
     @property
     def ingestion_heartbeat_interval_seconds(self) -> int:
         return int(
