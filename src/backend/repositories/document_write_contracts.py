@@ -21,6 +21,11 @@ class DocumentWriteStatus(str, Enum):
     USER_DOCUMENTS_LOCKED = "user_documents_locked"
     ALREADY_COMPLETED = "already_completed"
 
+class RepositoryReason(str, Enum):
+    CLAIM_EXPIRED = "claim_expired"
+    CLAIM_MISMATCH = "claim_mismatch"
+    CHECKPOINT_CONFLICT = "checkpoint_conflict"
+    INVALID_STATE = "invalid_state"
 
 class DocumentLockPurpose(str, Enum):
     CONFIRMATION = "confirmation"
@@ -38,6 +43,7 @@ class IngestionJobStatus(str, Enum):
 class RepositoryResult(Generic[T]):
     status: DocumentWriteStatus
     data: T | None = None
+    reason: RepositoryReason | None = None
 
 
 INGESTION_JOB_TRANSITIONS = frozenset({
@@ -232,20 +238,15 @@ def check_admitted_job_access(
     return None
 
 
-def check_ingestion_claim_access(
+def check_ingestion_claim_access_with_reason(
     db: sqlite3.Connection,
     job_id: str,
     owner_id: str,
     claim_generation: int,
     claim_id: str,
     now: str,
-) -> DocumentWriteStatus | None:
-    """
-    Validate the current claim identity and its unexpired lease.
-
-    Strict expiration: lease_expires_at must be greater than now.
-    Caller must execute this check inside the same write transaction.
-    """
+) -> tuple[DocumentWriteStatus | None, RepositoryReason | None]:
+    """Validate claim identity and strict lease expiration with a reason."""
     row = db.execute(
         """
         SELECT claim_generation, claim_id, lease_expires_at
@@ -256,15 +257,48 @@ def check_ingestion_claim_access(
     ).fetchone()
 
     if row is None:
-        return DocumentWriteStatus.JOB_NOT_FOUND
+        return DocumentWriteStatus.JOB_NOT_FOUND, None
 
     if (
         row["claim_id"] is None
         or row["claim_id"] != claim_id
         or row["claim_generation"] != claim_generation
-        or row["lease_expires_at"] is None
-        or row["lease_expires_at"] <= now
     ):
-        return DocumentWriteStatus.INVALID_TRANSITION
+        return (
+            DocumentWriteStatus.INVALID_TRANSITION,
+            RepositoryReason.CLAIM_MISMATCH,
+        )
 
-    return None
+    if row["lease_expires_at"] is None:
+        return (
+            DocumentWriteStatus.INVALID_TRANSITION,
+            RepositoryReason.CLAIM_MISMATCH,
+        )
+
+    if row["lease_expires_at"] <= now:
+        return (
+            DocumentWriteStatus.INVALID_TRANSITION,
+            RepositoryReason.CLAIM_EXPIRED,
+        )
+
+    return None, None
+
+
+def check_ingestion_claim_access(
+    db: sqlite3.Connection,
+    job_id: str,
+    owner_id: str,
+    claim_generation: int,
+    claim_id: str,
+    now: str,
+) -> DocumentWriteStatus | None:
+    """Backward-compatible status-only claim validation."""
+    status, _ = check_ingestion_claim_access_with_reason(
+        db=db,
+        job_id=job_id,
+        owner_id=owner_id,
+        claim_generation=claim_generation,
+        claim_id=claim_id,
+        now=now,
+    )
+    return status
