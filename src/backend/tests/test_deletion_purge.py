@@ -468,29 +468,29 @@ def test_owner_gate_drains_admitted_jobs_before_retrying_purge(
 
     operation_id = pending["operation_id"]
 
-    running = ctx["jobs"].update_status(
-        job_id="job-1",
+    claimed = ctx["jobs"].claim_next_job(
         owner_id="owner-1",
-        document_id=document["id"],
-        status="running",
-        expected_status="queued",
-        updated_at=now,
-        started_at=now,
+        now=now,
     )
 
-    assert running.status.value == "updated"
+    assert claimed.status.value == "updated"
+    claim = claimed.data
 
-    succeeded = ctx["jobs"].update_status(
-        job_id="job-1",
-        owner_id="owner-1",
-        document_id=document["id"],
-        status="succeeded",
-        expected_status="running",
-        updated_at=now,
-        completed_at=now,
+    succeeded = ctx["jobs"].finalize_ingestion_claim(
+        job_id=claim["id"],
+        owner_id=claim["owner_id"],
+        document_id=claim["document_id"],
+        claim_generation=claim["claim_generation"],
+        claim_id=claim["claim_id"],
+        now=now,
     )
 
     assert succeeded.status.value == "updated"
+    assert succeeded.data["status"] == "succeeded"
+
+    assert ctx["operations"].get_gate(
+        "owner-1", operation_id
+    )["state"] == "fenced"
 
     assert ctx["operations"].get_gate(
         "owner-1", operation_id
