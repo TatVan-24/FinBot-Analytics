@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from repositories.document_write_contracts import (
     DocumentWriteStatus,
+    RepositoryReason,
     RepositoryResult,
 )
 from services.ingestion_stage1_service import (
@@ -84,6 +85,7 @@ def make_chunk():
 def make_service(
     *,
     claim_status=DocumentWriteStatus.VALIDATED,
+    stage1_result=None,
 ):
     job_result = RepositoryResult(
         status=claim_status,
@@ -104,12 +106,13 @@ def make_service(
     document_repo = FakeDocumentRepository(document)
     storage = FakeStorage()
     chunker = FakeChunker([make_chunk()])
-    stage1_repo = FakeStage1Repository(
-        RepositoryResult(
+    if stage1_result is None:
+        stage1_result = RepositoryResult(
             status=DocumentWriteStatus.CREATED,
             data=[{"id": "sha256-chunk-id"}],
         )
-    )
+
+    stage1_repo = FakeStage1Repository(stage1_result)
 
     service = Stage1IngestionService(
         job_repository=job_repo,
@@ -211,3 +214,23 @@ def test_mapping_uses_chunk_id_as_persisted_primary_key():
         "max_tokens": 512,
         "overlap": 100,
     }
+
+def test_process_claim_preserves_stage1_repository_reason():
+    expected_result = RepositoryResult(
+        status=DocumentWriteStatus.INVALID_TRANSITION,
+        reason=RepositoryReason.CHECKPOINT_CONFLICT,
+    )
+
+    service, _, _, _, _, _ = make_service(
+        stage1_result=expected_result,
+    )
+
+    result = service.process_claim(
+        job_id="job-1",
+        owner_id="user-1",
+        claim_generation=1,
+        claim_id="claim-1",
+    )
+
+    assert result is expected_result
+    assert result.reason == RepositoryReason.CHECKPOINT_CONFLICT
