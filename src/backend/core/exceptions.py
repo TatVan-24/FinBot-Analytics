@@ -10,6 +10,12 @@ from schemas.common import ErrorResponse, ErrorDetail
 
 logger = logging.getLogger(__name__)
 
+class InvariantViolationError(Exception):
+    """Raised when a core system invariant is violated."""
+    def __init__(self, message: str, details: dict | None = None):
+        super().__init__(message)
+        self.message = message
+        self.details = details or {}
 
 class AppException(Exception):
     def __init__(
