@@ -6,10 +6,14 @@ import pytest
 
 from core.database import get_db, init_db
 from repositories.document_repository import DocumentRepository
-from repositories.document_write_contracts import DocumentWriteStatus
 from repositories.ingestion_job_repository import IngestionJobRepository
 from repositories.ingestion_stage1_repository import (
     IngestionStage1Repository,
+)
+from repositories.document_write_contracts import (
+    DocumentWriteStatus,
+    RepositoryReason,
+    RepositoryResult,
 )
 
 
@@ -213,6 +217,7 @@ def test_stage1_retry_with_changed_content_is_rejected(
     assert stored_chunks[0]["content"] == (
         "Revenue increased by 10 percent."
     )
+    assert result.reason == RepositoryReason.CHECKPOINT_CONFLICT
 
 
 @pytest.mark.parametrize(
@@ -303,6 +308,7 @@ def test_stage1_rejects_exactly_expired_lease(
 
     assert checkpoint is None
     assert stored_chunks == []
+    assert result.reason == RepositoryReason.CLAIM_EXPIRED
 
 
 def test_stage1_rejects_stale_claim_generation(
@@ -323,6 +329,7 @@ def test_stage1_rejects_stale_claim_generation(
 
     assert checkpoint is None
     assert stored_chunks == []
+    assert result.reason == RepositoryReason.CLAIM_MISMATCH
 
 
 def test_stage1_rejects_fenced_user_gate(
@@ -460,6 +467,7 @@ def test_validate_claim_rejects_stale_claim(
     result = validate_claim(stage1_context, **overrides)
 
     assert result.status == DocumentWriteStatus.INVALID_TRANSITION
+    assert result.reason == RepositoryReason.CLAIM_MISMATCH
 
 
 def test_validate_claim_rejects_expired_lease(stage1_context):
@@ -472,6 +480,7 @@ def test_validate_claim_rejects_expired_lease(stage1_context):
     )
 
     assert result.status == DocumentWriteStatus.INVALID_TRANSITION
+    assert result.reason == RepositoryReason.CLAIM_EXPIRED
 
 
 def test_validate_claim_rejects_non_running_job(stage1_context):
@@ -490,7 +499,7 @@ def test_validate_claim_rejects_non_running_job(stage1_context):
     result = validate_claim(context)
 
     assert result.status == DocumentWriteStatus.INVALID_TRANSITION
-
+    assert result.reason == RepositoryReason.INVALID_STATE
 
 def test_validate_claim_rejects_fenced_gate(stage1_context):
     context = stage1_context
