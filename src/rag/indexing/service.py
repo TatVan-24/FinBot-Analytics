@@ -22,6 +22,7 @@ class IndexingService:
         chunks: Sequence[Chunk],
         *,
         generation_id: str,
+        lease_expires_at: str | None = None,
     ) -> list[EmbeddedChunk]:
         SQLiteIndexStore._validate_generation_id(generation_id)
 
@@ -109,6 +110,7 @@ class IndexingService:
             chunks,
             embedded_chunks,
             generation_id=generation_id,
+            lease_expires_at=lease_expires_at,
         )
 
         return embedded_chunks
