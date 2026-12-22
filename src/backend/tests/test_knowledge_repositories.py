@@ -572,19 +572,13 @@ def test_running_job_can_finish_after_document_lock(
     created = repositories["job"].create(job, now=now)
     assert created.status == DocumentWriteStatus.CREATED
 
-    claimed = repositories["job"].update_status(
-        job_id=job["id"],
+    claimed = repositories["job"].claim_next_job(
         owner_id=job["owner_id"],
-        document_id=job["document_id"],
-        status=IngestionJobStatus.RUNNING.value,
-        expected_status=IngestionJobStatus.QUEUED.value,
-        updated_at=now,
         now=now,
-        started_at=now,
-        increment_attempt=True,
     )
 
     assert claimed.status == DocumentWriteStatus.UPDATED
+    claim = claimed.data
 
     lock = repositories["lock"].acquire_confirmation_lock(
         document_id=source_document["id"],
@@ -595,19 +589,21 @@ def test_running_job_can_finish_after_document_lock(
     )
     assert lock is not None
 
-    result = repositories["job"].update_status(
-        job_id=job["id"],
-        owner_id=job["owner_id"],
-        document_id=job["document_id"],
-        status=IngestionJobStatus.SUCCEEDED.value,
-        expected_status=IngestionJobStatus.RUNNING.value,
-        updated_at=now,
+    result = repositories["job"].finalize_ingestion_claim(
+        job_id=claim["id"],
+        owner_id=claim["owner_id"],
+        document_id=claim["document_id"],
+        claim_generation=claim["claim_generation"],
+        claim_id=claim["claim_id"],
         now=now,
-        completed_at=now,
     )
 
     assert result.status == DocumentWriteStatus.UPDATED
     assert result.data["status"] == IngestionJobStatus.SUCCEEDED.value
+    assert repositories["document"].get_by_id(
+        source_document["id"],
+        source_document["owner_id"],
+    )["status"] == "ready"
 
 def test_claim_next_job_assigns_claim_identity(
     repositories,
@@ -946,6 +942,28 @@ def test_claimed_job_cannot_complete_without_claim_identity(
     assert result.status == DocumentWriteStatus.INVALID_TRANSITION
     assert repo.get_by_id(job["id"], job["owner_id"])["status"] == "running"
 
+    # Supplying valid claim identity must not bypass the dedicated
+    # ingestion lifecycle operations.
+    result_with_identity = repo.update_status(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        status="succeeded",
+        expected_status="running",
+        updated_at="2026-12-17T10:00:30+00:00",
+        now="2026-12-17T10:00:30+00:00",
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+    )
+
+    assert (
+        result_with_identity.status
+        == DocumentWriteStatus.INVALID_TRANSITION
+    )
+    assert repo.get_by_id(
+        job["id"], job["owner_id"]
+    )["status"] == "running"
+
 def _create_claimed_job_for_recovery(
     repositories,
     source_document,
@@ -1026,6 +1044,64 @@ def test_reclaim_expired_job_returns_it_to_queue(
     assert next_claim.data["claim_generation"] == old_generation + 1
     assert next_claim.data["claim_id"] != job["claim_id"]
 
+def test_reclaim_preserves_processing_document(
+    repositories,
+    source_document,
+):
+    repo, job = _create_claimed_job_for_recovery(
+        repositories, source_document
+    )
+
+    result = repo.reclaim_expired_jobs(
+        owner_id=job["owner_id"],
+        now="2026-12-17T10:02:00+00:00",
+    )
+
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert len(result.data) == 1
+    assert result.data[0]["status"] == "queued"
+
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+
+    assert document["status"] == "processing"
+
+
+def test_reclaim_self_heals_uploaded_document(
+    repositories,
+    source_document,
+):
+    repo, job = _create_claimed_job_for_recovery(
+        repositories, source_document
+    )
+
+    # Simulate a legacy inconsistent state:
+    # the job is running, but its document is still uploaded.
+    with get_db() as db:
+        db.execute(
+            """
+            UPDATE documents
+            SET status = 'uploaded'
+            WHERE id = ? AND owner_id = ?
+            """,
+            (job["document_id"], job["owner_id"]),
+        )
+
+    result = repo.reclaim_expired_jobs(
+        owner_id=job["owner_id"],
+        now="2026-12-17T10:02:00+00:00",
+    )
+
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert len(result.data) == 1
+    assert result.data[0]["status"] == "queued"
+
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+
+    assert document["status"] == "processing"
 
 def test_reclaim_does_not_reclaim_before_lease_expiration(
     repositories,
@@ -1082,6 +1158,79 @@ def test_reclaim_fails_job_after_max_attempts(
     assert failed["lease_expires_at"] is None
     assert failed["completed_at"] == "2026-12-17T10:02:00+00:00"
     assert "Maximum ingestion attempts" in failed["error_message"]
+    assert failed["error_code"] == "MAX_ATTEMPTS_EXCEEDED"
+    assert failed["failed_stage"] == "recovery"
+    assert failed["failed_at"] == "2026-12-17T10:02:00+00:00"
+    assert failed["failed_by"] == "recovery"
+
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert document["status"] == "failed"
+
+
+def test_recovery_fail_job_revalidates_lease_after_heartbeat(
+    repositories,
+    source_document,
+):
+    repo, job = _create_claimed_job_for_recovery(
+        repositories, source_document
+    )
+
+    with get_db() as db:
+        db.execute(
+            """
+            UPDATE ingestion_jobs
+            SET attempt = 3
+            WHERE id = ? AND owner_id = ?
+            """,
+            (job["id"], job["owner_id"]),
+        )
+
+    heartbeat = repo.heartbeat(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        now="2026-12-17T10:00:30+00:00",
+    )
+    assert heartbeat.status == DocumentWriteStatus.UPDATED
+    assert heartbeat.data["lease_expires_at"] == "2026-12-17T10:02:30+00:00"
+
+    stale_recovery = repo.recovery_fail_job(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        now="2026-12-17T10:02:00+00:00",
+    )
+    assert stale_recovery.status == DocumentWriteStatus.INVALID_TRANSITION
+
+    still_running = repo.get_by_id(job["id"], job["owner_id"])
+    still_processing = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert still_running["status"] == "running"
+    assert still_running["lease_expires_at"] == "2026-12-17T10:02:30+00:00"
+    assert still_processing["status"] == "processing"
+
+    recovered = repo.recovery_fail_job(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        now="2026-12-17T10:02:30+00:00",
+    )
+    assert recovered.status == DocumentWriteStatus.UPDATED
+    assert recovered.data["status"] == "failed"
+    assert recovered.data["error_code"] == "MAX_ATTEMPTS_EXCEEDED"
+
+    failed_document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert failed_document["status"] == "failed"
 
 
 def test_reclaim_exhausted_admitted_job_fences_draining_gate(
@@ -1124,6 +1273,11 @@ def test_reclaim_exhausted_admitted_job_fences_draining_gate(
     assert result.status == DocumentWriteStatus.UPDATED
     assert result.data[0]["status"] == "failed"
 
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert document["status"] == "failed"
+
     with get_db() as db:
         gate = db.execute(
             """
@@ -1136,6 +1290,153 @@ def test_reclaim_exhausted_admitted_job_fences_draining_gate(
 
     assert gate["state"] == "fenced"
 
+
+
+def _create_claimed_lifecycle_job(repositories, source_document):
+    repo = repositories["job"]
+    now = "2026-12-21T10:00:00+00:00"
+    job = {
+        "id": str(uuid4()),
+        "owner_id": source_document["owner_id"],
+        "document_id": source_document["id"],
+        "job_type": "KNOWLEDGE_INDEXING",
+        "status": "queued",
+        "attempt": 0,
+        "error_message": None,
+        "started_at": None,
+        "completed_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    assert repo.create(job, now=now).status == DocumentWriteStatus.CREATED
+    claimed = repo.claim_next_job(owner_id=job["owner_id"], now=now)
+    assert claimed.status == DocumentWriteStatus.UPDATED
+    return repo, claimed.data
+
+
+def test_claim_sets_document_processing_atomically(
+    repositories, source_document
+):
+    repo, job = _create_claimed_lifecycle_job(repositories, source_document)
+    document = repositories["document"].get_by_id(
+        source_document["id"], source_document["owner_id"]
+    )
+    assert job["status"] == "running"
+    assert document["status"] == "processing"
+
+
+def test_finalize_ingestion_claim_marks_job_and_document_ready(
+    repositories, source_document
+):
+    repo, job = _create_claimed_lifecycle_job(repositories, source_document)
+    finalized_at = "2026-12-21T10:00:30+00:00"
+    result = repo.finalize_ingestion_claim(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        now=finalized_at,
+    )
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert result.data["status"] == "succeeded"
+    assert result.data["claim_id"] is None
+    assert result.data["lease_expires_at"] is None
+    assert result.data["completed_at"] == finalized_at
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert document["status"] == "ready"
+
+
+def test_finalize_rejects_stale_or_expired_claim(
+    repositories, source_document
+):
+    repo, job = _create_claimed_lifecycle_job(repositories, source_document)
+    stale = repo.finalize_ingestion_claim(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"] - 1,
+        claim_id=job["claim_id"],
+        now="2026-12-21T10:00:30+00:00",
+    )
+    assert stale.status == DocumentWriteStatus.INVALID_TRANSITION
+    expired = repo.finalize_ingestion_claim(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        now=job["lease_expires_at"],
+    )
+    assert expired.status == DocumentWriteStatus.INVALID_TRANSITION
+    current = repo.get_by_id(job["id"], job["owner_id"])
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert current["status"] == "running"
+    assert document["status"] == "processing"
+
+
+def test_fail_ingestion_claim_marks_job_and_document_failed(
+    repositories, source_document
+):
+    repo, job = _create_claimed_lifecycle_job(repositories, source_document)
+    failed_at = "2026-12-21T10:00:45+00:00"
+    result = repo.fail_ingestion_claim(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        error_code="UNSUPPORTED_CONTENT",
+        error_message="The source content cannot be parsed.",
+        failed_stage="stage1.parse",
+        failed_by="worker-01",
+        now=failed_at,
+    )
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert result.data["status"] == "failed"
+    assert result.data["error_code"] == "UNSUPPORTED_CONTENT"
+    assert result.data["failed_stage"] == "stage1.parse"
+    assert result.data["failed_at"] == failed_at
+    assert result.data["failed_by"] == "worker-01"
+    assert result.data["claim_id"] is None
+    assert result.data["lease_expires_at"] is None
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert document["status"] == "failed"
+
+
+def test_retry_ingestion_claim_keeps_document_processing(
+    repositories, source_document
+):
+    repo, job = _create_claimed_lifecycle_job(repositories, source_document)
+    result = repo.retry_ingestion_claim(
+        job_id=job["id"],
+        owner_id=job["owner_id"],
+        document_id=job["document_id"],
+        claim_generation=job["claim_generation"],
+        claim_id=job["claim_id"],
+        now="2026-12-21T10:00:50+00:00",
+    )
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert result.data["status"] == "queued"
+    assert result.data["attempt"] == 1
+    assert result.data["claim_id"] is None
+    assert result.data["lease_expires_at"] is None
+    document = repositories["document"].get_by_id(
+        job["document_id"], job["owner_id"]
+    )
+    assert document["status"] == "processing"
+    next_claim = repo.claim_next_job(
+        owner_id=job["owner_id"],
+        now="2026-12-21T10:00:51+00:00",
+    )
+    assert next_claim.status == DocumentWriteStatus.UPDATED
+    assert next_claim.data["attempt"] == 2
 
 def test_heartbeat_is_blocked_by_fenced_gate(
     repositories,
@@ -1180,3 +1481,100 @@ def test_heartbeat_is_blocked_by_fenced_gate(
 
     current = repo.get_by_id(job["id"], job["owner_id"])
     assert current["lease_expires_at"] == job["lease_expires_at"]
+
+
+def test_global_claim_skips_fenced_owner_and_claims_next_owner(
+    repositories,
+    source_document,
+):
+    repo = repositories["job"]
+    document_repo = repositories["document"]
+
+    claim_now = "2026-12-21T10:00:00+00:00"
+    owner_a = f"global-claim-a-{uuid4()}"
+    owner_b = f"global-claim-b-{uuid4()}"
+
+    def create_document_and_job(owner_id, filename, created_at):
+        document = {
+            **source_document,
+            "id": str(uuid4()),
+            "owner_id": owner_id,
+            "filename": filename,
+            "storage_key": f"uploads/{uuid4()}.csv",
+            "status": "uploaded",
+            "created_at": created_at,
+            "updated_at": created_at,
+        }
+
+        created_document = document_repo.create(document)
+        assert created_document["id"] == document["id"]
+
+        job = {
+            "id": str(uuid4()),
+            "owner_id": owner_id,
+            "document_id": document["id"],
+            "job_type": "KNOWLEDGE_INDEXING",
+            "status": IngestionJobStatus.QUEUED.value,
+            "attempt": 0,
+            "error_message": None,
+            "started_at": None,
+            "completed_at": None,
+            "created_at": created_at,
+            "updated_at": created_at,
+        }
+
+        created_job = repo.create(job, now=claim_now)
+        assert created_job.status == DocumentWriteStatus.CREATED
+
+        return job
+
+    # Owner A's job is older and must be skipped because its gate is fenced.
+    job_a = create_document_and_job(
+        owner_a,
+        "owner_a.csv",
+        "2026-12-21T09:00:00+00:00",
+    )
+
+    # Owner B's job is the next eligible candidate.
+    job_b = create_document_and_job(
+        owner_b,
+        "owner_b.csv",
+        "2026-12-21T09:01:00+00:00",
+    )
+
+    operation_id = str(uuid4())
+
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO user_document_gates (
+                owner_id,
+                operation_id,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, 'fenced', ?, ?)
+            """,
+            (owner_a, operation_id, claim_now, claim_now),
+        )
+
+    result = repo.claim_next_job(now=claim_now)
+
+    assert result.status == DocumentWriteStatus.UPDATED
+    assert result.data is not None
+    assert result.data["owner_id"] == owner_b
+    assert result.data["id"] == job_b["id"]
+
+    stored_a = repo.get_by_id(job_a["id"], owner_a)
+    stored_b = repo.get_by_id(job_b["id"], owner_b)
+
+    # Fenced owner's job must remain untouched.
+    assert stored_a["status"] == IngestionJobStatus.QUEUED.value
+    assert stored_a["attempt"] == 0
+
+    # Global worker must continue to the next eligible tenant.
+    assert stored_b["status"] == IngestionJobStatus.RUNNING.value
+    assert stored_b["attempt"] == 1
+    assert stored_b["claim_generation"] == 1
+    assert stored_b["claim_id"] is not None
