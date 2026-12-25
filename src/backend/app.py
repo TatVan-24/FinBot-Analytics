@@ -14,7 +14,7 @@ from core.exceptions import (
 )
 from core.database import init_db
 
-setup_logging()
+setup_logging(service="backend")
 
 settings = get_settings()
 
@@ -58,3 +58,4 @@ async def root():
         "message": "Financial Analysis API is running",
         "docs": "/docs",
     }
+
