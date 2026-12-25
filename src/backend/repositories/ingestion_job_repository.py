@@ -1,4 +1,3 @@
-
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -244,12 +243,26 @@ class IngestionJobRepository:
                     jobs.owner_id,
                     jobs.document_id,
                     jobs.admitted_operation_id,
+                    jobs.batch_id,
+                    jobs.generation_id,
                     documents.status AS document_status
                 FROM ingestion_jobs AS jobs
                 JOIN documents
                 ON documents.id = jobs.document_id
                 AND documents.owner_id = jobs.owner_id
+                JOIN ingestion_batches AS batches
+                ON batches.id = jobs.batch_id
+                AND batches.generation_id = jobs.generation_id
+                JOIN ingestion_batch_documents AS members
+                ON members.job_id = jobs.id
+                AND members.batch_id = jobs.batch_id
+                AND members.document_id = jobs.document_id
+                AND members.owner_id = jobs.owner_id
                 WHERE jobs.status = ?
+                AND jobs.batch_id IS NOT NULL
+                AND jobs.generation_id IS NOT NULL
+                AND batches.status IN ('queued', 'processing')
+                AND members.status = 'pending'
             """
             params: list[Any] = [IngestionJobStatus.QUEUED.value]
 
@@ -258,7 +271,6 @@ class IngestionJobRepository:
                 params.append(owner_id)
 
             query += " ORDER BY jobs.created_at ASC, jobs.id ASC"
-
             candidates = db.execute(query, params).fetchall()
 
             if not candidates:
@@ -372,7 +384,28 @@ class IngestionJobRepository:
                     """,
                     (job_id, candidate_owner_id),
                 ).fetchone()
-
+                db.execute(
+                    """
+                    INSERT INTO ingestion_authorization_outbox (
+                        event_type,
+                        job_id,
+                        owner_id,
+                        claim_generation,
+                        claim_id,
+                        lease_expires_at,
+                        created_at
+                    )
+                    VALUES ('claim', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        candidate_owner_id,
+                        row["claim_generation"],
+                        row["claim_id"],
+                        row["lease_expires_at"],
+                        claimed_at,
+                    ),
+                )
                 return RepositoryResult(
                     status=DocumentWriteStatus.UPDATED,
                     data=dict(row),
@@ -384,6 +417,29 @@ class IngestionJobRepository:
                     or DocumentWriteStatus.JOB_NOT_FOUND
                 )
             )
+
+    @staticmethod
+    def _detach_from_batch(db, job_id: str, owner_id: str) -> None:
+        db.execute(
+            "DELETE FROM ingestion_batch_documents "
+            "WHERE job_id = ? AND owner_id = ?",
+            (job_id, owner_id),
+        )
+
+    def list_owners_with_expired_jobs(
+        self, now: str | None = None
+    ) -> builtins.list[str]:
+        with get_db() as db:
+            rows = db.execute(
+                """
+                SELECT DISTINCT owner_id FROM ingestion_jobs
+                WHERE status = 'running'
+                  AND lease_expires_at IS NOT NULL
+                  AND lease_expires_at <= ?
+                """,
+                (resolve_now(now),),
+            ).fetchall()
+        return [row["owner_id"] for row in rows]
 
     def _fence_draining_gate_if_complete(
         self,
@@ -543,6 +599,32 @@ class IngestionJobRepository:
                 status=DocumentWriteStatus.INVALID_TRANSITION
             )
 
+        # ✅ REVOKE: Emit revoke event when recovery fails an exhausted job.
+        # Uses the snapshot values captured before the UPDATE cleared them.
+        db.execute(
+            """
+            INSERT INTO ingestion_authorization_outbox (
+                event_type,
+                job_id,
+                owner_id,
+                claim_generation,
+                claim_id,
+                lease_expires_at,
+                created_at
+            )
+            VALUES ('revoke', ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                owner_id,
+                claim_generation,
+                claim_id,
+                row["lease_expires_at"],
+                checked_at,
+            ),
+        )
+
+        self._detach_from_batch(db, job_id, owner_id)
         self._fence_draining_gate_if_complete(db, owner_id, checked_at)
 
         updated = db.execute(
@@ -597,7 +679,14 @@ class IngestionJobRepository:
         """Validate job/document linkage, claim fencing, lease and admission."""
         job = db.execute(
             """
-            SELECT id, document_id, status
+            SELECT
+                id,
+                document_id,
+                status,
+                claim_generation,
+                claim_id,
+                lease_expires_at,
+                batch_id
             FROM ingestion_jobs
             WHERE id = ?
               AND owner_id = ?
@@ -719,8 +808,56 @@ class IngestionJobRepository:
                 return RepositoryResult(
                     status=DocumentWriteStatus.INVALID_TRANSITION
                 )
-
+            # Revoke the worker's RAG write authorization in the same transaction.
+            db.execute(
+                """
+                INSERT INTO ingestion_authorization_outbox (
+                    event_type,
+                    job_id,
+                    owner_id,
+                    claim_generation,
+                    claim_id,
+                    lease_expires_at,
+                    created_at
+                )
+                VALUES ('revoke', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    owner_id,
+                    job["claim_generation"],
+                    job["claim_id"],
+                    job["lease_expires_at"],
+                    checked_at,
+                ),
+            )
             self._fence_draining_gate_if_complete(db, owner_id, checked_at)
+
+            if job["batch_id"] is not None:
+                membership_cursor = db.execute(
+                    """
+                    UPDATE ingestion_batch_documents
+                    SET status = 'indexed', indexed_at = ?
+                    WHERE batch_id = ?
+                      AND job_id = ?
+                      AND document_id = ?
+                      AND owner_id = ?
+                      AND status = 'pending'
+                    """,
+                    (
+                        checked_at,
+                        job["batch_id"],
+                        job_id,
+                        document_id,
+                        owner_id,
+                    ),
+                )
+                if membership_cursor.rowcount != 1:
+                    db.rollback()
+                    return RepositoryResult(
+                        status=DocumentWriteStatus.INVALID_TRANSITION,
+                        reason=RepositoryReason.INVALID_STATE,
+                    )
 
             row = db.execute(
                 "SELECT * FROM ingestion_jobs WHERE id = ? AND owner_id = ?",
@@ -750,7 +887,7 @@ class IngestionJobRepository:
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
 
-            _, blocked_status = self._load_valid_worker_claim(
+            job, blocked_status = self._load_valid_worker_claim(
                 db=db,
                 job_id=job_id,
                 owner_id=owner_id,
@@ -809,8 +946,35 @@ class IngestionJobRepository:
                 return RepositoryResult(
                     status=DocumentWriteStatus.INVALID_TRANSITION
                 )
+            db.execute(
+                """
+                INSERT INTO ingestion_authorization_outbox (
+                    event_type,
+                    job_id,
+                    owner_id,
+                    claim_generation,
+                    claim_id,
+                    lease_expires_at,
+                    created_at
+                )
+                VALUES ('revoke', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    owner_id,
+                    job["claim_generation"],
+                    job["claim_id"],
+                    job["lease_expires_at"],
+                    checked_at,
+                ),
+            )            
 
             self._fence_draining_gate_if_complete(db, owner_id, checked_at)
+
+            # A permanently failed document leaves its batch so that it cannot
+            # hold the namespace. The job keeps the failure reason.
+            if job["batch_id"] is not None:
+                self._detach_from_batch(db, job_id, owner_id)
 
             row = db.execute(
                 "SELECT * FROM ingestion_jobs WHERE id = ? AND owner_id = ?",
@@ -836,7 +1000,7 @@ class IngestionJobRepository:
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
 
-            _, blocked_status = self._load_valid_worker_claim(
+            job, blocked_status = self._load_valid_worker_claim(
                 db=db,
                 job_id=job_id,
                 owner_id=owner_id,
@@ -893,7 +1057,29 @@ class IngestionJobRepository:
                 return RepositoryResult(
                     status=DocumentWriteStatus.INVALID_TRANSITION
                 )
-
+            # Revoke the released claim before the job is claimed again.
+            db.execute(
+                """
+                INSERT INTO ingestion_authorization_outbox (
+                    event_type,
+                    job_id,
+                    owner_id,
+                    claim_generation,
+                    claim_id,
+                    lease_expires_at,
+                    created_at
+                )
+                VALUES ('revoke', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    owner_id,
+                    job["claim_generation"],
+                    job["claim_id"],
+                    job["lease_expires_at"],
+                    checked_at,
+                ),
+            )
             row = db.execute(
                 "SELECT * FROM ingestion_jobs WHERE id = ? AND owner_id = ?",
                 (job_id, owner_id),
@@ -1005,7 +1191,28 @@ class IngestionJobRepository:
                 """,
                 (job_id, owner_id),
             ).fetchone()
-
+            db.execute(
+                """
+                INSERT INTO ingestion_authorization_outbox (
+                    event_type,
+                    job_id,
+                    owner_id,
+                    claim_generation,
+                    claim_id,
+                    lease_expires_at,
+                    created_at
+                )
+                VALUES ('renew', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    owner_id,
+                    row["claim_generation"],
+                    row["claim_id"],
+                    row["lease_expires_at"],
+                    checked_at,
+                ),
+            )
             return RepositoryResult(
                 status=DocumentWriteStatus.UPDATED,
                 data=dict(row),
@@ -1131,6 +1338,32 @@ class IngestionJobRepository:
 
                     if cursor.rowcount != 1:
                         continue
+
+                    # ✅ REVOKE: Emit revoke event when recovery requeues a job.
+                    # Uses the snapshot `job` captured before the UPDATE cleared
+                    # claim_id and lease_expires_at.
+                    db.execute(
+                        """
+                        INSERT INTO ingestion_authorization_outbox (
+                            event_type,
+                            job_id,
+                            owner_id,
+                            claim_generation,
+                            claim_id,
+                            lease_expires_at,
+                            created_at
+                        )
+                        VALUES ('revoke', ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            job["id"],
+                            owner_id,
+                            job["claim_generation"],
+                            job["claim_id"],
+                            job["lease_expires_at"],
+                            checked_at,
+                        ),
+                    )
 
                     if document_status == "uploaded":
                         document_cursor = db.execute(
@@ -1267,10 +1500,11 @@ class IngestionJobRepository:
                     status=DocumentWriteStatus.INVALID_TRANSITION
                 )
 
+
+            # Validate admission before mutating job state or emitting events.
             gate = check_user_document_gate(db, owner_id)
 
             if gate is not None:
-                # Only jobs captured by the admission snapshot may progress.
                 if gate["state"] == "fenced":
                     return RepositoryResult(
                         status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
@@ -1327,6 +1561,65 @@ class IngestionJobRepository:
                 return RepositoryResult(
                     status=DocumentWriteStatus.JOB_NOT_FOUND
                 )
+
+            # Emit revoke only after the transition is accepted and persisted.
+            if (
+                current_status == IngestionJobStatus.RUNNING.value
+                and target_status not in {
+                    IngestionJobStatus.RUNNING.value,
+                    IngestionJobStatus.QUEUED.value,
+                }
+                and job["claim_id"] is not None
+            ):
+                db.execute(
+                    """
+                    INSERT INTO ingestion_authorization_outbox (
+                        event_type,
+                        job_id,
+                        owner_id,
+                        claim_generation,
+                        claim_id,
+                        lease_expires_at,
+                        created_at
+                    )
+                    VALUES ('revoke', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job["id"],
+                        owner_id,
+                        job["claim_generation"],
+                        job["claim_id"],
+                        job["lease_expires_at"],
+                        updated_at,
+                    ),
+                )
+
+            gate = check_user_document_gate(db, owner_id)
+
+            if gate is not None:
+                # Only jobs captured by the admission snapshot may progress.
+                if gate["state"] == "fenced":
+                    return RepositoryResult(
+                        status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
+                    )
+
+                if job["admitted_operation_id"] != gate["operation_id"]:
+                    return RepositoryResult(
+                        status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
+                    )
+
+                # During draining, a pre-T queued job may still be claimed.
+                # A pre-T running job may finish normally.
+            elif transition in INGESTION_JOB_CLAIM_TRANSITIONS:
+                blocked_status = check_document_write_access(
+                    db=db,
+                    document_id=document_id,
+                    owner_id=owner_id,
+                    now=resolve_now(now),
+                )
+
+                if blocked_status is not None:
+                    return RepositoryResult(status=blocked_status)
 
             # Once every pre-T job is terminal, hard-fence the owner.
             if gate is not None:
@@ -1403,6 +1696,12 @@ class IngestionJobRepository:
                     status=DocumentWriteStatus.USER_DOCUMENTS_LOCKED
                 )
 
+            # Batch membership references jobs with ON DELETE RESTRICT.
+            db.execute(
+                "DELETE FROM ingestion_batch_documents "
+                "WHERE document_id = ? AND owner_id = ?",
+                (document_id, owner_id),
+            )
             cursor = db.execute(
                 """
                 DELETE FROM ingestion_jobs
