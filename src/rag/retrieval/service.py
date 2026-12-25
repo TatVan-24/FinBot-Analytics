@@ -3,11 +3,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Sequence
 
 from rag.embedding.service import EmbeddingService
-from rag.indexing.generation import GenerationNotFoundError
+from rag.indexing.generation import (
+    GenerationNotFoundError,
+    GenerationNotSealedError,
+)
 from rag.retrieval.schemas import RetrievalResult
 
 if TYPE_CHECKING:
     from rag.indexing.store import SQLiteIndexStore
+
+
+class EmbeddingCompatibilityError(ValueError):
+    """The query embedding cannot be compared with the generation's vectors."""
 
 
 class RetrievalService:
@@ -42,6 +49,11 @@ class RetrievalService:
                 f"generation not found: {generation_id}"
             )
 
+        if generation["status"] != "SEALED":
+            raise GenerationNotSealedError(
+                f"generation is not sealed: {generation_id}"
+            )
+
         if not document_ids:
             return []
 
@@ -49,6 +61,18 @@ class RetrievalService:
             [query],
             input_type="query",
         )
+
+        expected = (generation.get("compatibility") or {}).get("embedding")
+        if expected is not None:
+            actual = {
+                "provider": query_response.provider,
+                "model": query_response.model,
+                "dimension": query_response.dimension,
+            }
+            if actual != expected:
+                raise EmbeddingCompatibilityError(
+                    f"query embedding {actual} does not match generation {expected}"
+                )
 
         return self.store.search(
             query_vector=query_response.embeddings[0],
