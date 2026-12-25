@@ -1,4 +1,4 @@
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 from rag.chunking.schemas import Chunk
 from rag.embedding.service import EmbeddingService
@@ -22,7 +22,11 @@ class IndexingService:
         chunks: Sequence[Chunk],
         *,
         generation_id: str,
-        lease_expires_at: str | None = None,
+        job_id: str,
+        owner_id: str,
+        claim_generation: int,
+        claim_id: str,
+        before_write: Callable[[], Any] | None = None,
     ) -> list[EmbeddedChunk]:
         SQLiteIndexStore._validate_generation_id(generation_id)
 
@@ -105,12 +109,18 @@ class IndexingService:
                 "embedding provider/model/dimension does not match generation"
             )
 
+        if before_write is not None:
+            before_write()
+
         # upsert_many performs the final OPEN check atomically with the write.
         self.store.upsert_many(
             chunks,
             embedded_chunks,
             generation_id=generation_id,
-            lease_expires_at=lease_expires_at,
+            job_id=job_id,
+            owner_id=owner_id,
+            claim_generation=claim_generation,
+            claim_id=claim_id,
         )
 
         return embedded_chunks

@@ -12,6 +12,10 @@ class GenerationNotFoundError(LookupError):
     """Raised when a generation does not exist."""
 
 
+class GenerationNotSealedError(RuntimeError):
+    """Raised when retrieval targets a generation that is still OPEN."""
+
+
 class GenerationRepository:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)

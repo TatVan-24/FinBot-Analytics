@@ -5,22 +5,30 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
-
+from dataclasses import dataclass
 from rag.chunking.schemas import Chunk
 from rag.embedding.schemas import EmbeddedChunk
 from rag.retrieval.schemas import RetrievalResult
 from rag.indexing.generation import (
     GenerationNotFoundError,
+    GenerationNotSealedError,
     GenerationRepository,
 )
+from rag.indexing.authorization import AuthorizationMirror
 
 DEFAULT_INDEX_DB = Path(__file__).resolve().parents[1] / "data" / "index.db"
 
+@dataclass(frozen=True)
+class CopyGenerationResult:
+    copied_count: int
+    skipped_count: int
+    conflict_ids: tuple[str, ...]
 
 class SQLiteIndexStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = Path(db_path) if db_path else DEFAULT_INDEX_DB
         self.initialize()
+        self.authorization_mirror = AuthorizationMirror(self.db_path)
         self.generations = GenerationRepository(self.db_path)
 
     def _connect(self) -> sqlite3.Connection:
@@ -90,7 +98,10 @@ class SQLiteIndexStore:
         embedded_chunks: Sequence[EmbeddedChunk],
         *,
         generation_id: str,
-        lease_expires_at: str | None = None,
+        job_id: str,
+        owner_id: str,
+        claim_generation: int,
+        claim_id: str,
     ) -> None:
         self._validate_generation_id(generation_id)
 
@@ -155,12 +166,47 @@ class SQLiteIndexStore:
                     f"generation is not open for indexing: {generation_id}"
                 )
 
-            if lease_expires_at:
-                now_utc = datetime.now(timezone.utc).isoformat()
-                if lease_expires_at <= now_utc:
-                    raise ValueError(
-                        f"Lease expired at {lease_expires_at}. Write rejected."
-                    )
+            authorization = connection.execute(
+                """
+                SELECT
+                    owner_id,
+                    claim_generation,
+                    claim_id,
+                    lease_expires_at,
+                    revoked_at
+                FROM rag_authorizations
+                WHERE job_id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+
+            if authorization is None:
+                raise PermissionError("No RAG authorization exists for this job.")
+
+            (
+                authorized_owner_id,
+                authorized_generation,
+                authorized_claim_id,
+                authorized_lease_expires_at,
+                revoked_at,
+            ) = authorization
+
+            if (
+                authorized_owner_id != owner_id
+                or authorized_generation != claim_generation
+                or authorized_claim_id != claim_id
+            ):
+                raise PermissionError("Worker claim does not match RAG authorization.")
+
+            if revoked_at is not None:
+                raise PermissionError("Worker claim has been revoked.")
+
+            lease_expiry = datetime.fromisoformat(authorized_lease_expires_at)
+            if lease_expiry.tzinfo is None:
+                raise ValueError("Authorization lease timestamp must include timezone.")
+
+            if lease_expiry <= datetime.now(timezone.utc):
+                raise PermissionError("Worker claim lease has expired.")
 
             connection.executemany("""
                 INSERT INTO indexed_chunks (
@@ -210,6 +256,11 @@ class SQLiteIndexStore:
         if generation is None:
             raise GenerationNotFoundError(
                 f"generation not found: {generation_id}"
+            )
+
+        if generation["status"] != "SEALED":
+            raise GenerationNotSealedError(
+                f"generation is not sealed: {generation_id}"
             )
 
         if not document_ids:
@@ -392,5 +443,180 @@ class SQLiteIndexStore:
                 (generation_id,),
             ).fetchone()
             return row[0]
+        finally:
+            connection.close()
+
+    def copy_generation(
+        self,
+        source_generation_id: str,
+        target_generation_id: str,
+    ) -> CopyGenerationResult:
+        """Copy every vector row from a sealed source to an open target.
+
+        Both generations must exist and share the same compatibility
+        descriptor. Existing target rows with identical payload are
+        skipped. Existing target rows with different payload are
+        reported as conflicts and the whole copy is rolled back.
+        """
+        self._validate_generation_id(source_generation_id)
+        self._validate_generation_id(target_generation_id)
+
+        if source_generation_id == target_generation_id:
+            raise ValueError(
+                "source_generation_id and target_generation_id must differ"
+            )
+
+        source = self.generations.get_generation(source_generation_id)
+        if source is None:
+            raise GenerationNotFoundError(
+                f"source generation not found: {source_generation_id}"
+            )
+        if source["status"] != "SEALED":
+            raise ValueError(
+                f"source generation is not sealed: {source_generation_id}"
+            )
+
+        target = self.generations.get_generation(target_generation_id)
+        if target is None:
+            raise GenerationNotFoundError(
+                f"target generation not found: {target_generation_id}"
+            )
+        if target["status"] != "OPEN":
+            raise ValueError(
+                f"target generation is not open: {target_generation_id}"
+            )
+
+        if source["compatibility"] != target["compatibility"]:
+            raise ValueError(
+                "generation compatibility descriptors do not match"
+            )
+
+        connection = self._connect()
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+
+            source_rows = connection.execute(
+                """
+                SELECT
+                    chunk_id,
+                    document_id,
+                    chunk_index,
+                    vector_json,
+                    model,
+                    dimension,
+                    metadata_json,
+                    indexed_at
+                FROM indexed_chunks
+                WHERE generation_id = ?
+                """,
+                (source_generation_id,),
+            ).fetchall()
+
+            if not source_rows:
+                connection.commit()
+                return CopyGenerationResult(
+                    copied_count=0,
+                    skipped_count=0,
+                    conflict_ids=(),
+                )
+
+            conflict_ids: list[str] = []
+            to_insert: list[tuple] = []
+            skipped = 0
+
+            for row in source_rows:
+                chunk_id = row["chunk_id"]
+                existing = connection.execute(
+                    """
+                    SELECT
+                        document_id,
+                        chunk_index,
+                        vector_json,
+                        model,
+                        dimension,
+                        metadata_json,
+                        indexed_at
+                    FROM indexed_chunks
+                    WHERE generation_id = ? AND chunk_id = ?
+                    """,
+                    (target_generation_id, chunk_id),
+                ).fetchone()
+
+                source_payload = (
+                    row["document_id"],
+                    row["chunk_index"],
+                    row["vector_json"],
+                    row["model"],
+                    row["dimension"],
+                    row["metadata_json"],
+                )
+
+                if existing is not None:
+                    existing_payload = (
+                        existing["document_id"],
+                        existing["chunk_index"],
+                        existing["vector_json"],
+                        existing["model"],
+                        existing["dimension"],
+                        existing["metadata_json"],
+                    )
+                    if existing_payload == source_payload:
+                        skipped += 1
+                        continue
+                    conflict_ids.append(chunk_id)
+                    continue
+
+                to_insert.append(
+                    (
+                        target_generation_id,
+                        chunk_id,
+                        row["document_id"],
+                        row["chunk_index"],
+                        row["vector_json"],
+                        row["model"],
+                        row["dimension"],
+                        row["metadata_json"],
+                        row["indexed_at"],
+                    )
+                )
+
+            if conflict_ids:
+                connection.rollback()
+                return CopyGenerationResult(
+                    copied_count=0,
+                    skipped_count=skipped,
+                    conflict_ids=tuple(conflict_ids),
+                )
+
+            if to_insert:
+                connection.executemany(
+                    """
+                    INSERT INTO indexed_chunks (
+                        generation_id,
+                        chunk_id,
+                        document_id,
+                        chunk_index,
+                        vector_json,
+                        model,
+                        dimension,
+                        metadata_json,
+                        indexed_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    to_insert,
+                )
+
+            connection.commit()
+            return CopyGenerationResult(
+                copied_count=len(to_insert),
+                skipped_count=skipped,
+                conflict_ids=(),
+            )
+
+        except Exception:
+            connection.rollback()
+            raise
         finally:
             connection.close()
