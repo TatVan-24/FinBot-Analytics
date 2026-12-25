@@ -1,14 +1,5 @@
+from observability.logger import setup_logging as setup_observability_logging
 
-import logging
 
-
-def setup_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format=(
-            "%(asctime)s | %(levelname)s | "
-            "%(name)s | %(message)s"
-        ),
-        datefmt="%Y-%m-%d %H:%M:%S",
-        force=True,
-    )
+def setup_logging(service: str = "backend") -> None:
+    setup_observability_logging(service=service)
