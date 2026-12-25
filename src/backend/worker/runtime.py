@@ -5,6 +5,7 @@ from typing import Any
 
 from core.config import get_settings
 from repositories.chunk_repository import ChunkRepository
+from repositories.ingestion_batch_repository import IngestionBatchRepository
 from repositories.document_write_contracts import (
     DocumentWriteStatus,
     RepositoryReason,
@@ -16,6 +17,14 @@ from services.ingestion_stage2_service import Stage2IngestionService
 from worker.failure_classifier import ErrorCategory, classify_exception
 from worker.heartbeat import HeartbeatThread
 from worker.shutdown import GracefulShutdown
+from repositories.ingestion_authorization_outbox_repository import (
+    IngestionAuthorizationOutboxRepository,
+)
+from worker.authorization_sync import IngestionAuthorizationOutboxConsumer
+from services.ingestion_batch_finalizer import (
+        IngestionBatchFinalizer,
+)
+from rag.embedding.factory import create_embedding_service
 
 logger = logging.getLogger(__name__)
 def _claim_context(worker_id: str, job: dict[str, Any]) -> str:
@@ -42,11 +51,12 @@ class IngestionWorker:
         namespace_data = self.namespace_repo.ensure_default_namespace()
         self.namespace = namespace_data["name"]
 
-        from rag.embedding.service import EmbeddingService
         from rag.indexing.service import IndexingService
         from rag.indexing.store import SQLiteIndexStore
 
-        embedding_service = EmbeddingService()
+        embedding_service = create_embedding_service()
+
+        index_store = SQLiteIndexStore()
 
         self.stage2_service = Stage2IngestionService(
             chunk_repo=self.chunk_repo,
@@ -54,8 +64,15 @@ class IngestionWorker:
             embedding_service=embedding_service,
             indexing_service=IndexingService(
                 embedding_service=embedding_service,
-                store=SQLiteIndexStore(),
+                store=index_store,
             ),
+        )
+
+        self.authorization_consumer = (
+            IngestionAuthorizationOutboxConsumer(
+                outbox_repo=IngestionAuthorizationOutboxRepository(),
+                authorization_mirror=index_store.authorization_mirror,
+            )
         )
 
         self.shutdown = GracefulShutdown()
@@ -68,7 +85,16 @@ class IngestionWorker:
         )
         poll_interval = self.settings.ingestion_worker_poll_interval_seconds
 
+        next_recovery_at = 0.0
+
         while not self.shutdown.is_draining:
+            if time.monotonic() >= next_recovery_at:
+                self._recover()
+                next_recovery_at = (
+                    time.monotonic()
+                    + self.settings.ingestion_heartbeat_interval_seconds
+                )
+
             try:
                 claim_result = self.job_repo.claim_next_job()
 
@@ -117,6 +143,28 @@ class IngestionWorker:
                 "Current job may still be running.",
                 self.settings.ingestion_worker_drain_timeout_seconds,
             )
+
+    def _recover(self) -> None:
+        """Reclaim expired claims and finish batches left unfinished."""
+        try:
+            for owner_id in self.job_repo.list_owners_with_expired_jobs():
+                self.job_repo.reclaim_expired_jobs(owner_id)
+        except Exception:
+            logger.exception("Lease recovery failed.")
+
+        try:
+            for batch in IngestionBatchRepository().list_unfinished_batches():
+                try:
+                    self._finalize_batch_if_ready(
+                        batch_id=batch["id"], owner_id=batch["owner_id"]
+                    )
+                except Exception:
+                    logger.exception(
+                        "Batch finalization retry failed for batch %s",
+                        batch["id"],
+                    )
+        except Exception:
+            logger.exception("Batch recovery failed.")
 
     def _process_job(self, job: dict[str, Any]) -> None:
         job_id = job["id"]
@@ -216,6 +264,14 @@ class IngestionWorker:
             if claim_lost_flag["lost"]:
                 logger.warning("Claim lost before Stage 2 for job %s.", job_id)
                 return
+            synced_events = self.authorization_consumer.drain()
+
+            logger.info(
+                "event=authorization_mirror_synced "
+                "job_id=%s events=%s",
+                job_id,
+                synced_events,
+            )
 
             # Revalidate the claim before starting Stage 2.
             validation = self.job_repo.validate_claim(
@@ -245,8 +301,12 @@ class IngestionWorker:
             self.stage2_service.process_stage2(
                 document_id=job["document_id"],
                 owner_id=job["owner_id"],
-                lease_expires_at=job["lease_expires_at"],
-                namespace=self.namespace,
+                job_id=job["id"],
+                generation_id=job["generation_id"],
+                claim_generation=job["claim_generation"],
+                claim_id=job["claim_id"],
+                # Apply lease renewals made while embedding was running.
+                before_write=self.authorization_consumer.drain,
             )
             logger.info(
                 "event=stage_completed stage=stage2 %s duration_seconds=%.3f",
@@ -268,9 +328,21 @@ class IngestionWorker:
 
             if finalize_result.status == DocumentWriteStatus.UPDATED:
                 logger.info(
-                    "event=job_completed outcome=success %s",
-                    context,
+                    "event=job_completed outcome=success %s", context
                 )
+
+                batch_id = job.get("batch_id")
+                if batch_id is not None:
+                    try:
+                        self._finalize_batch_if_ready(
+                            batch_id=batch_id,
+                            owner_id=job["owner_id"],
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Batch finalization attempt failed for batch %s",
+                            batch_id,
+                        )
             else:
                 logger.warning(
                     "event=job_finalize_rejected "
@@ -433,6 +505,17 @@ class IngestionWorker:
                 error_category.value,
                 stage,
             )
+            if job.get("batch_id") is not None:
+                try:
+                    self._finalize_batch_if_ready(
+                        batch_id=job["batch_id"],
+                        owner_id=job["owner_id"],
+                    )
+                except Exception:
+                    logger.exception(
+                        "Batch finalization attempt failed for batch %s",
+                        job["batch_id"],
+                    )
         else:
             logger.warning(
                 "event=job_retry_scheduled %s category=%s stage=%s",
@@ -440,3 +523,30 @@ class IngestionWorker:
                 error_category.value,
                 stage,
             )
+
+    def _finalize_batch_if_ready(
+        self,
+        *,
+        batch_id: str,
+        owner_id: str,
+    ) -> None:
+
+
+        finalizer = IngestionBatchFinalizer()
+        finalizer.maybe_finalize_batch(
+            batch_id=batch_id,
+            owner_id=owner_id,
+        )
+
+def main() -> None:
+    import sys
+    from core.logging import setup_logging
+
+    setup_logging(service="worker")
+    worker_id = sys.argv[1] if len(sys.argv) > 1 else "worker-default"
+    worker = IngestionWorker(worker_id)
+    worker.run_forever()
+
+
+if __name__ == "__main__":
+    main()
