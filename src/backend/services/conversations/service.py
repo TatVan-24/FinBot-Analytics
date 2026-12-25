@@ -23,7 +23,9 @@ class ConversationService:
         self,
         conversation_repository=None,
         message_repository=None,
+        retrieval_runs=None,
     ):
+        self.retrieval_runs = retrieval_runs
         self.conversation_repository = (
             conversation_repository or ConversationRepository()
         )
@@ -365,6 +367,16 @@ class ConversationService:
                 500,
                 "MESSAGE_WRITE_FAILED",
                 "The message could not be created.",
+            )
+
+        # Runs after the message is committed; failure never rolls it back.
+        if role == "user" and self.retrieval_runs is not None:
+            self.retrieval_runs.record(
+                owner_id=owner_id,
+                conversation_id=conversation_id,
+                message_id=result.message["id"],
+                query=content,
+                attachments=attachments,
             )
 
         return self._serialize_message(result.message)
