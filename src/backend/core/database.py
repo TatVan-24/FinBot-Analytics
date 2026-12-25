@@ -1125,3 +1125,281 @@ def init_db() -> None:
                 INSERT INTO schema_migrations (version, applied_at)
                 VALUES (15, datetime('now'))
             """)
+
+        # Migration v16: transactional ingestion authorization outbox.
+        migration_v16 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 16"
+        ).fetchone()
+
+        if migration_v16 is None:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS ingestion_authorization_outbox (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL
+                        CHECK (event_type IN ('claim', 'renew')),
+                    job_id TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    claim_generation INTEGER NOT NULL,
+                    claim_id TEXT NOT NULL,
+                    lease_expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    delivered_at TEXT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS idx_ingestion_auth_outbox_pending
+                ON ingestion_authorization_outbox(sequence)
+                WHERE delivered_at IS NULL
+            """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (16, datetime('now'))
+            """)
+
+
+        # Migration v17: allow authorization revocation events.
+        migration_v17 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 17"
+        ).fetchone()
+
+        if migration_v17 is None:
+            outbox_exists = db.execute(
+                """
+                SELECT 1
+                FROM sqlite_master
+                WHERE type = 'table'
+                  AND name = 'ingestion_authorization_outbox'
+                """
+            ).fetchone()
+
+            if outbox_exists is not None:
+                db.execute(
+                    """
+                    DROP INDEX IF EXISTS idx_ingestion_auth_outbox_pending
+                    """
+                )
+
+                db.execute(
+                    """
+                    ALTER TABLE ingestion_authorization_outbox
+                    RENAME TO ingestion_authorization_outbox_v16
+                    """
+                )
+
+                db.execute("""
+                    CREATE TABLE ingestion_authorization_outbox (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL
+                            CHECK (
+                                event_type IN ('claim', 'renew', 'revoke')
+                            ),
+                        job_id TEXT NOT NULL,
+                        owner_id TEXT NOT NULL,
+                        claim_generation INTEGER NOT NULL,
+                        claim_id TEXT NOT NULL,
+                        lease_expires_at TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        delivered_at TEXT
+                    )
+                """)
+
+                db.execute("""
+                    INSERT INTO ingestion_authorization_outbox (
+                        sequence,
+                        event_type,
+                        job_id,
+                        owner_id,
+                        claim_generation,
+                        claim_id,
+                        lease_expires_at,
+                        created_at,
+                        delivered_at
+                    )
+                    SELECT
+                        sequence,
+                        event_type,
+                        job_id,
+                        owner_id,
+                        claim_generation,
+                        claim_id,
+                        lease_expires_at,
+                        created_at,
+                        delivered_at
+                    FROM ingestion_authorization_outbox_v16
+                """)
+
+                db.execute(
+                    "DROP TABLE ingestion_authorization_outbox_v16"
+                )
+
+                db.execute("""
+                    CREATE INDEX idx_ingestion_auth_outbox_pending
+                    ON ingestion_authorization_outbox(sequence)
+                    WHERE delivered_at IS NULL
+                """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (17, datetime('now'))
+            """)
+
+        # Migration v18: batch ingestion with fixed generation binding.
+        migration_v18 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 18"
+        ).fetchone()
+
+        if migration_v18 is None:
+            # 1. Batches: at most one active batch per namespace.
+            db.execute("""
+                CREATE TABLE ingestion_batches (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    namespace_id TEXT NOT NULL,
+                    generation_id TEXT NOT NULL,
+                    status TEXT NOT NULL
+                        CHECK (
+                            status IN (
+                                'provisioning',
+                                'queued',
+                                'processing',
+                                'finalizing',
+                                'completed',
+                                'failed'
+                            )
+                        ),
+                    compatibility_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    error_message TEXT
+                )
+            """)
+
+            db.execute("""
+                CREATE UNIQUE INDEX idx_ingestion_batches_active_namespace
+                ON ingestion_batches(namespace_id)
+                WHERE status IN (
+                    'provisioning',
+                    'queued',
+                    'processing',
+                    'finalizing',
+                    'failed'
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_batches_owner_status
+                ON ingestion_batches(owner_id, status)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_batches_generation
+                ON ingestion_batches(generation_id)
+            """)
+
+            # 2. Batch membership: explicit snapshot of selected documents.
+            db.execute("""
+                CREATE TABLE ingestion_batch_documents (
+                    batch_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (
+                            status IN ('pending', 'indexed', 'failed')
+                        ),
+                    indexed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (batch_id, document_id),
+                    UNIQUE (document_id),
+                    FOREIGN KEY (batch_id)
+                        REFERENCES ingestion_batches(id)
+                        ON DELETE CASCADE,
+                    FOREIGN KEY (document_id)
+                        REFERENCES documents(id)
+                        ON DELETE RESTRICT,
+                    FOREIGN KEY (job_id)
+                        REFERENCES ingestion_jobs(id)
+                        ON DELETE RESTRICT
+                )
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_batch_documents_batch
+                ON ingestion_batch_documents(batch_id)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_batch_documents_job
+                ON ingestion_batch_documents(job_id)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_batch_documents_owner
+                ON ingestion_batch_documents(owner_id)
+            """)
+
+            # 3. Jobs: bind to a batch and a fixed generation.
+            #    Legacy jobs keep NULL and stay unclaimable.
+            job_columns = {
+                row["name"]
+                for row in db.execute(
+                    "PRAGMA table_info(ingestion_jobs)"
+                ).fetchall()
+            }
+
+            if "batch_id" not in job_columns:
+                db.execute(
+                    "ALTER TABLE ingestion_jobs ADD COLUMN batch_id TEXT"
+                )
+
+            if "generation_id" not in job_columns:
+                db.execute(
+                    "ALTER TABLE ingestion_jobs ADD COLUMN generation_id TEXT"
+                )
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_jobs_batch
+                ON ingestion_jobs(batch_id)
+            """)
+
+            db.execute("""
+                CREATE INDEX idx_ingestion_jobs_generation
+                ON ingestion_jobs(generation_id)
+            """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (18, datetime('now'))
+            """)
+
+        # Migration v19: one retrieval run per user message.
+        migration_v19 = db.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 19"
+        ).fetchone()
+
+        if migration_v19 is None:
+            db.execute("""
+                CREATE TABLE retrieval_runs (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL UNIQUE,
+                    generation_id TEXT,
+                    status TEXT NOT NULL
+                        CHECK (status IN ('completed', 'failed')),
+                    results_json TEXT NOT NULL,
+                    error_code TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (message_id)
+                        REFERENCES messages(id)
+                        ON DELETE CASCADE
+                )
+            """)
+
+            db.execute("""
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (19, datetime('now'))
+            """)
