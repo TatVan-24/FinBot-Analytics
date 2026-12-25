@@ -14,6 +14,13 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     environment: str = "local"
 
+    observability_enabled: bool = True
+    observability_log_level: str = "INFO"
+    observability_console_enabled: bool = True
+    observability_file_enabled: bool = True
+    observability_log_dir: Path = Path("monitoring/logs")
+    observability_hash_key: str = ""
+
     cors_origins: list[str] = ["http://localhost:5173"]
 
     archive_directory: Path = BACKEND_DIR / "storage" / "archives"
@@ -37,6 +44,11 @@ class Settings(BaseSettings):
         default=5.0,
         gt=0,
     )
+    retrieval_top_k: int = Field(
+        default=15,
+        gt=0,
+        validation_alias="RAG_RETRIEVAL_TOP_K",
+    )
     @property
     def ingestion_heartbeat_interval_seconds(self) -> int:
         return int(
@@ -54,3 +66,4 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
