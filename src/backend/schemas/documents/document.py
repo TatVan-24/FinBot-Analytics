@@ -12,6 +12,7 @@ class DocumentResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+    failure_reason: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

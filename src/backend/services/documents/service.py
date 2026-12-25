@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pathlib import PurePath
 from uuid import uuid4
 
+from core.database import get_db
 from core.exceptions import AppException
 from repositories.document_repository import DocumentRepository
 from storage.local_file_storage import LocalFileStorage
@@ -182,12 +183,16 @@ class DocumentService:
                 message="Invalid document status.",
             )
 
-        return self.repository.list(
+        documents = self.repository.list(
             owner_id=owner_id,
             search=search,
             file_extension=file_extension,
             status=status,
         )
+        return [
+            self._with_failure_reason(document, owner_id)
+            for document in documents
+        ]
 
     def get_document(self, document_id: str, owner_id: str):
         document = self.repository.get_by_id(
@@ -202,7 +207,23 @@ class DocumentService:
                 message="Document not found.",
             )
 
-        return document
+        return self._with_failure_reason(document, owner_id)
+
+    def _with_failure_reason(self, document, owner_id: str):
+        """A failed file has left its batch, so report the reason here."""
+        if dict(document).get("status") != "failed":
+            return document
+        with get_db() as db:
+            job = db.execute(
+                "SELECT error_message FROM ingestion_jobs "
+                "WHERE document_id = ? AND owner_id = ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (document["id"], owner_id),
+            ).fetchone()
+        return {
+            **dict(document),
+            "failure_reason": job["error_message"] if job else None,
+        }
 
     def delete_document(self, document_id: str, owner_id: str):
         """Legacy direct deletion is intentionally disabled to prevent purge bypass."""
