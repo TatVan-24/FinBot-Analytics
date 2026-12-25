@@ -112,7 +112,25 @@ class RagNamespaceRepository:
             ).fetchone()
 
             if existing is not None:
-                return self._row_to_dict(existing)
+                existing_record = self._row_to_dict(existing)
+                existing_compat = (
+                    json.loads(existing_record["compatibility_json"])
+                    if existing_record["compatibility_json"]
+                    else None
+                )
+                if existing_compat != compatibility:
+                    raise InvariantViolationError(
+                        message=(
+                            f"Generation '{generation_id}' already exists "
+                            "with a different compatibility descriptor."
+                        ),
+                        details={
+                            "generation_id": generation_id,
+                            "existing_compatibility": existing_compat,
+                            "requested_compatibility": compatibility,
+                        },
+                    )
+                return existing_record
 
             db.execute(
                 """
