@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 import core.database as database
+from tests.admission import admit_to_batch
 from core.database import get_db, init_db
 from repositories.chunk_repository import ChunkRepository
 from repositories.deletion_operation_repository import DeletionOperationRepository
@@ -453,6 +454,7 @@ def test_owner_gate_drains_admitted_jobs_before_retrying_purge(
             WHERE id = 'job-1'
             """
         )
+    admit_to_batch("job-1")
 
     confirmation = ctx["deletion"].request_confirmation(
         document["id"], "owner-1"

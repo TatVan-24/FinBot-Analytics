@@ -20,6 +20,10 @@ def make_job(**overrides):
         "claim_id": "claim-uuid-1",
         "lease_expires_at": "2026-12-22T10:00:00+00:00",
         "attempt": 1,
+        "batch_id": "batch-test-1",
+        "generation_id": "gen-test-1",
+        "batch_id": "batch-1",
+        "generation_id": "generation-1",
     }
     job.update(overrides)
     return job
@@ -32,10 +36,13 @@ def make_worker(monkeypatch):
     worker.namespace = "default"
     worker.settings = SimpleNamespace(
         ingestion_max_attempts=3,
+        ingestion_heartbeat_interval_seconds=30,
         ingestion_worker_heartbeat_join_timeout_seconds=5,
     )
     worker.job_repo = Mock()
     worker.stage1_service = Mock()
+    worker.authorization_consumer = Mock()
+    worker.authorization_consumer.drain.return_value = 0    
     worker.stage2_service = Mock()
     worker.shutdown = Mock()
 
@@ -88,6 +95,7 @@ def test_process_job_completes_successful_pipeline(monkeypatch):
 
     worker.job_repo.fail_ingestion_claim.assert_not_called()
     worker.job_repo.retry_ingestion_claim.assert_not_called()
+    worker.authorization_consumer.drain.assert_called_once()
 
     assert heartbeats[0].started
     assert heartbeats[0].stopped
@@ -443,3 +451,21 @@ def test_run_forever_reports_shutdown_drain_result(
 
     assert expected_log in caplog.text
     assert unexpected_log not in caplog.text
+
+def test_process_job_aborts_stage2_when_authorization_sync_fails(
+    monkeypatch,
+):
+    from worker.authorization_sync import AuthorizationSyncError
+
+    worker, _ = make_worker(monkeypatch)
+    worker.authorization_consumer.drain.side_effect = (
+        AuthorizationSyncError("RAG mirror unavailable")
+    )
+
+    worker._process_job(make_job())
+
+    worker.authorization_consumer.drain.assert_called_once()
+    worker.stage2_service.process_stage2.assert_not_called()
+    worker.job_repo.finalize_ingestion_claim.assert_not_called()
+    worker.job_repo.fail_ingestion_claim.assert_not_called()
+    worker.job_repo.retry_ingestion_claim.assert_not_called()

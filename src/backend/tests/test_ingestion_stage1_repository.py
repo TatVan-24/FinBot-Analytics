@@ -15,7 +15,7 @@ from repositories.document_write_contracts import (
     RepositoryReason,
     RepositoryResult,
 )
-
+from repositories.ingestion_batch_repository import IngestionBatchRepository
 
 @pytest.fixture
 def stage1_context(tmp_path, monkeypatch):
@@ -64,6 +64,39 @@ def stage1_context(tmp_path, monkeypatch):
         DocumentWriteStatus.CREATED
     )
 
+    batch_repo = IngestionBatchRepository()
+
+    batch_result = batch_repo.create_batch_atomic(
+        owner_id=owner_id,
+        namespace_id="default",
+        generation_id="stage1-test-generation",
+        compatibility={
+            "embedding": {
+                "provider": "fake",
+                "model": "fake-model",
+                "dimension": 3,
+            },
+            "chunking": {
+                "implementation_version": "structure-aware-v1",
+                "config": {"strategy": "structure_aware"},
+            },
+        },
+        document_job_pairs=[(document_id, job_id)],
+        now=now,
+    )
+    assert batch_result.status == DocumentWriteStatus.CREATED
+
+    batch = batch_result.data
+
+    transition = batch_repo.update_status(
+        batch_id=batch["id"],
+        owner_id=owner_id,
+        expected_status="provisioning",
+        new_status="queued",
+        now=now,
+    )
+    assert transition.status == DocumentWriteStatus.UPDATED
+
     claimed = job_repo.claim_next_job(owner_id, now=now)
     assert claimed.status == DocumentWriteStatus.UPDATED
 
@@ -71,8 +104,9 @@ def stage1_context(tmp_path, monkeypatch):
         "owner_id": owner_id,
         "document_id": document_id,
         "job_id": job_id,
-        "claim": claimed.data,
+        "job_repository": job_repo,
         "repository": IngestionStage1Repository(),
+        "claim": claimed.data,
     }
 
 

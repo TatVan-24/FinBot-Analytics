@@ -105,30 +105,59 @@ def _create_valid_chunk() -> Chunk:
     )
 
 
-def test_stage2_rejects_expired_lease(indexing_service):
-    """Hybrid C: RAG phải từ chối ghi nếu lease đã hết hạn."""
+def _authorize_claim(index_store, lease_expires_at: str) -> None:
+    index_store.authorization_mirror.apply_event(
+        {
+            "sequence": 1,
+            "event_type": "claim",
+            "job_id": "job-1",
+            "owner_id": "user-1",
+            "claim_generation": 1,
+            "claim_id": "claim-1",
+            "lease_expires_at": lease_expires_at,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+
+
+def test_stage2_rejects_expired_lease(indexing_service, index_store):
+    """RAG từ chối ghi khi authorization mirror ghi nhận lease hết hạn."""
     chunks = [_create_valid_chunk()]
 
-    expired_lease = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    expired_lease = (
+        datetime.now(timezone.utc) - timedelta(minutes=5)
+    ).isoformat()
 
-    with pytest.raises(ValueError, match="Lease expired"):
+    _authorize_claim(index_store, expired_lease)
+
+    with pytest.raises(PermissionError, match="lease has expired"):
         indexing_service.index_chunks(
             chunks=chunks,
             generation_id=_GENERATION_ID,
-            lease_expires_at=expired_lease
+            job_id="job-1",
+            owner_id="user-1",
+            claim_generation=1,
+            claim_id="claim-1",
         )
 
 
-def test_stage2_accepts_valid_lease(indexing_service):
-    """Hybrid C: RAG chấp nhận ghi nếu lease còn hạn."""
+def test_stage2_accepts_valid_lease(indexing_service, index_store):
+    """RAG chấp nhận ghi khi authorization mirror ghi nhận lease còn hạn."""
     chunks = [_create_valid_chunk()]
 
-    valid_lease = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    valid_lease = (
+        datetime.now(timezone.utc) + timedelta(minutes=5)
+    ).isoformat()
+
+    _authorize_claim(index_store, valid_lease)
 
     result = indexing_service.index_chunks(
         chunks=chunks,
         generation_id=_GENERATION_ID,
-        lease_expires_at=valid_lease
+        job_id="job-1",
+        owner_id="user-1",
+        claim_generation=1,
+        claim_id="claim-1",
     )
 
     assert len(result) == 1

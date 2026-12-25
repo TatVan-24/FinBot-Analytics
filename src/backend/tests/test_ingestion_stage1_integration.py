@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from tests.admission import admit_to_batch
 from core.database import get_db, init_db
 from repositories.document_repository import DocumentRepository
 from repositories.document_write_contracts import DocumentWriteStatus
@@ -120,6 +121,7 @@ def test_stage1_process_claim_integrates_real_file_parser_chunker_and_sqlite(
         now=CLAIM_NOW,
     )
     assert created_job.status == DocumentWriteStatus.CREATED
+    admit_to_batch(job_id)
 
     # Claim through the real repository so the test uses a real
     # claim_generation, claim_id and lease.
@@ -266,6 +268,7 @@ def test_stage1_recovery_reclaim_rejects_stale_worker_and_reuses_checkpoint(
         job,
         now=CLAIM_NOW,
     ).status == DocumentWriteStatus.CREATED
+    admit_to_batch(job_id)
 
     service = Stage1IngestionService(
         job_repository=context["job_repository"],

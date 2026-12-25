@@ -19,6 +19,26 @@ class FakeProvider:
             ],
         )
 
+def authorize_test_claim(store):
+    mirror = store.authorization_mirror
+
+    if mirror.get_authorization("job-test") is None:
+        mirror.apply_event({
+            "sequence": 1,
+            "event_type": "claim",
+            "job_id": "job-test",
+            "owner_id": "user-1",
+            "claim_generation": 1,
+            "claim_id": "claim-test",
+            "lease_expires_at": "2099-01-01T00:00:00+00:00",
+        })
+
+    return {
+        "job_id": "job-test",
+        "owner_id": "user-1",
+        "claim_generation": 1,
+        "claim_id": "claim-test",
+    }
 
 def make_chunk(document_id: str, index: int, text: str) -> Chunk:
     return Chunk(
@@ -71,10 +91,11 @@ def test_indexing_persists_vectors_and_provenance(tmp_path):
     create_generation(store)
     embedding_service = EmbeddingService(FakeProvider())
     indexing_service = IndexingService(embedding_service, store)
-
+    claim = authorize_test_claim(store)
     indexed = indexing_service.index_chunks(
         chunks,
         generation_id="gen-001",
+        **claim,
     )
 
     assert store.count("gen-001") == 2
@@ -94,7 +115,7 @@ def test_same_chunk_is_isolated_between_generations(tmp_path):
     store = SQLiteIndexStore(tmp_path / "index.db")
     create_generation(store, generation_id="gen-001", model="model-a")
     create_generation(store, generation_id="gen-002", model="model-b")
-
+    claim = authorize_test_claim(store)
     model_a = EmbeddedChunk(
         chunk_id=chunk.chunk_id,
         vector=[0.1, 0.2],
@@ -109,10 +130,10 @@ def test_same_chunk_is_isolated_between_generations(tmp_path):
     )
 
     store.upsert_many(
-        [chunk], [model_a], generation_id="gen-001"
+        [chunk], [model_a], generation_id="gen-001", **claim
     )
     store.upsert_many(
-        [chunk], [model_b], generation_id="gen-002"
+        [chunk], [model_b], generation_id="gen-002", **claim,
     )
 
     assert store.count("gen-001") == 1
@@ -132,6 +153,7 @@ def test_same_chunk_is_isolated_between_generations(tmp_path):
 def test_store_rejects_mismatched_chunk_id(tmp_path):
     chunk = make_chunk("doc-1", 1, "first")
     store = SQLiteIndexStore(tmp_path / "index.db")
+    claim = authorize_test_claim(store)
 
     embedded = EmbeddedChunk(
         chunk_id="wrong-id",
@@ -147,6 +169,7 @@ def test_store_rejects_mismatched_chunk_id(tmp_path):
             [chunk],
             [embedded],
             generation_id="gen-001",
+            **claim,
         )
 
     assert store.count("gen-001") == 0
@@ -189,12 +212,16 @@ def test_indexing_rejects_sealed_generation_before_embedding(tmp_path):
     store = SQLiteIndexStore(tmp_path / "index.db")
     create_generation(store)
     store.generations.seal_generation("gen-001")
-
+    claim = authorize_test_claim(store)
     provider = FakeProvider()
     service = IndexingService(EmbeddingService(provider), store)
 
     with pytest.raises(ValueError, match="not open"):
-        service.index_chunks(chunks, generation_id="gen-001")
+        service.index_chunks(
+            chunks,
+            generation_id="gen-001",
+            **claim,
+        )
 
     assert store.count("gen-001") == 0
 
@@ -202,6 +229,7 @@ def test_indexing_rejects_sealed_generation_before_embedding(tmp_path):
 def test_store_rejects_write_after_generation_is_sealed(tmp_path):
     chunk = make_chunk("doc-1", 1, "first")
     store = SQLiteIndexStore(tmp_path / "index.db")
+    claim = authorize_test_claim(store)
     create_generation(store)
     store.generations.seal_generation("gen-001")
 
@@ -217,6 +245,7 @@ def test_store_rejects_write_after_generation_is_sealed(tmp_path):
             [chunk],
             [embedded],
             generation_id="gen-001",
+            **claim,
         )
 
     assert store.count("gen-001") == 0

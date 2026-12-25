@@ -1,10 +1,12 @@
 import pytest
 from unittest.mock import MagicMock
-
-from core.exceptions import InvariantViolationError
-from repositories.rag_namespace_repository import RagNamespaceRepository
 from services.ingestion_stage2_service import Stage2IngestionService
 from rag.chunking.schemas import generate_chunk_id
+from repositories.rag_namespace_repository import RagNamespaceRepository
+
+@pytest.fixture
+def mock_namespace_repo():
+    return MagicMock(spec=RagNamespaceRepository)
 
 @pytest.fixture
 def mock_chunk_repo():
@@ -40,12 +42,6 @@ def mock_chunk_repo():
 
     return repo
 
-
-@pytest.fixture
-def mock_namespace_repo():
-    return MagicMock(spec=RagNamespaceRepository)
-
-
 @pytest.fixture
 def mock_embedding_service():
     return MagicMock()
@@ -65,51 +61,64 @@ def stage2_service(mock_chunk_repo, mock_namespace_repo, mock_embedding_service,
         indexing_service=mock_indexing_service,
     )
 
-
-def test_process_stage2_resolves_building_generation(stage2_service, mock_namespace_repo, mock_indexing_service):
-    """Stage 2 phải resolve đúng building generation và truyền generation_id xuống IndexingService."""
-    mock_namespace_repo.get_building_generation.return_value = {"id": "gen-building-1", "status": "building"}
-    
+def test_process_stage2_forwards_generation_id(
+    stage2_service,
+    mock_indexing_service,
+):
+    """Stage 2 must forward the exact generation_id to IndexingService."""
     stage2_service.process_stage2(
         document_id="doc-1",
         owner_id="user-1",
-        lease_expires_at="2099-01-01T00:00:00Z",
-        namespace="custom-ns",
+        job_id="job-1",
+        generation_id="gen-explicit-1",
+        claim_generation=1,
+        claim_id="claim-1",
     )
-    
-    mock_namespace_repo.get_building_generation.assert_called_once_with("custom-ns")
+
     mock_indexing_service.index_chunks.assert_called_once()
-    call_kwargs = mock_indexing_service.index_chunks.call_args.kwargs
-    assert call_kwargs["generation_id"] == "gen-building-1"
+    kwargs = mock_indexing_service.index_chunks.call_args.kwargs
+    assert kwargs["generation_id"] == "gen-explicit-1"
+    assert kwargs["job_id"] == "job-1"
+    assert kwargs["owner_id"] == "user-1"
+    assert kwargs["claim_generation"] == 1
+    assert kwargs["claim_id"] == "claim-1"
 
 
-def test_process_stage2_raises_when_no_building_generation(stage2_service, mock_namespace_repo, mock_indexing_service):
-    """Khi không có building generation, Stage 2 phải raise ValueError và KHÔNG gọi IndexingService."""
-    # ✅ FIX: Đã thêm mock_indexing_service vào tham số hàm
-    mock_namespace_repo.get_building_generation.return_value = None
-    
-    with pytest.raises(ValueError, match="No building generation found for namespace 'default'"):
+def test_process_stage2_rejects_empty_generation_id(
+    stage2_service,
+    mock_indexing_service,
+):
+    """Empty generation_id must fail before touching IndexingService."""
+    with pytest.raises(ValueError, match="generation_id"):
         stage2_service.process_stage2(
             document_id="doc-1",
             owner_id="user-1",
-            lease_expires_at="2099-01-01T00:00:00Z",
-            namespace="default",
+            job_id="job-1",
+            generation_id="",
+            claim_generation=1,
+            claim_id="claim-1",
         )
-        
-    mock_namespace_repo.get_building_generation.assert_called_once_with("default")
+
     mock_indexing_service.index_chunks.assert_not_called()
 
 
-def test_process_stage2_propagates_invariant_violation(stage2_service, mock_namespace_repo, mock_indexing_service):
-    """Nếu repository phát hiện nhiều building generation, lỗi phải được propagate nguyên vẹn."""
-    mock_namespace_repo.get_building_generation.side_effect = InvariantViolationError("Multiple building generations")
-    
-    with pytest.raises(InvariantViolationError):
+def test_process_stage2_propagates_indexing_errors(
+    stage2_service,
+    mock_indexing_service,
+):
+    """Errors raised by IndexingService must propagate unchanged."""
+    from rag.indexing.generation import GenerationNotFoundError
+
+    mock_indexing_service.index_chunks.side_effect = GenerationNotFoundError(
+        "generation not found"
+    )
+
+    with pytest.raises(GenerationNotFoundError):
         stage2_service.process_stage2(
             document_id="doc-1",
             owner_id="user-1",
-            lease_expires_at="2099-01-01T00:00:00Z",
-            namespace="default",
+            job_id="job-1",
+            generation_id="gen-missing",
+            claim_generation=1,
+            claim_id="claim-1",
         )
-        
-    mock_indexing_service.index_chunks.assert_not_called()

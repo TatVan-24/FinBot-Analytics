@@ -11,6 +11,26 @@ from rag.retrieval import RetrievalService
 
 DEFAULT_GENERATION_ID = "gen-001"
 
+def authorize_test_claim(store):
+    mirror = store.authorization_mirror
+
+    if mirror.get_authorization("job-test") is None:
+        mirror.apply_event({
+            "sequence": 1,
+            "event_type": "claim",
+            "job_id": "job-test",
+            "owner_id": "user-1",
+            "claim_generation": 1,
+            "claim_id": "claim-test",
+            "lease_expires_at": "2099-01-01T00:00:00+00:00",
+        })
+
+    return {
+        "job_id": "job-test",
+        "owner_id": "user-1",
+        "claim_generation": 1,
+        "claim_id": "claim-test",
+    }
 
 class FakeProvider:
     def __init__(self, vector=None, model="test-model"):
@@ -67,7 +87,7 @@ def index_vector(
             model=model,
             dimension=len(vector),
         )
-
+    claim = authorize_test_claim(store)
     store.upsert_many(
         [chunk],
         [
@@ -79,6 +99,7 @@ def index_vector(
             )
         ],
         generation_id=generation_id,
+        **claim,
     )
 
 
@@ -94,6 +115,8 @@ def test_search_returns_cosine_ranking_within_scope(tmp_path):
     index_vector(store, chunks[0], [1.0, 0.0])
     index_vector(store, chunks[1], [0.0, 1.0])
     index_vector(store, chunks[2], [0.99, 0.01])
+
+    store.generations.seal_generation(DEFAULT_GENERATION_ID)
 
     results = store.search(
         query_vector=[1.0, 0.0],
@@ -114,6 +137,8 @@ def test_search_returns_cosine_ranking_within_scope(tmp_path):
 def test_search_empty_document_ids_returns_empty(tmp_path):
     store = SQLiteIndexStore(tmp_path / "index.db")
     create_generation(store)
+
+    store.generations.seal_generation(DEFAULT_GENERATION_ID)
 
     results = store.search(
         query_vector=[1.0, 0.0],
@@ -137,6 +162,8 @@ def test_search_filters_by_model_and_dimension(tmp_path):
         model="model-a",
     )
 
+    store.generations.seal_generation(DEFAULT_GENERATION_ID)
+
     results = store.search(
         query_vector=[1.0, 0.0],
         document_ids=["doc-1"],
@@ -151,6 +178,8 @@ def test_search_filters_by_model_and_dimension(tmp_path):
 def test_search_rejects_invalid_query_vector(tmp_path):
     store = SQLiteIndexStore(tmp_path / "index.db")
     create_generation(store)
+
+    store.generations.seal_generation(DEFAULT_GENERATION_ID)
 
     with pytest.raises(ValueError, match="dimension"):
         store.search(
@@ -200,6 +229,8 @@ def test_retrieval_service_embeds_query_and_searches(tmp_path):
 
     index_vector(store, chunk, [1.0, 0.0])
 
+    store.generations.seal_generation(DEFAULT_GENERATION_ID)
+
     provider = FakeProvider(vector=[1.0, 0.0])
     embedding_service = EmbeddingService(provider)
     retrieval = RetrievalService(embedding_service, store)
@@ -218,6 +249,8 @@ def test_retrieval_service_embeds_query_and_searches(tmp_path):
 def test_retrieval_skips_embedding_when_scope_is_empty(tmp_path):
     store = SQLiteIndexStore(tmp_path / "index.db")
     create_generation(store)
+    store.generations.seal_generation(DEFAULT_GENERATION_ID)
+
     provider = FakeProvider()
     embedding_service = EmbeddingService(provider)
     retrieval = RetrievalService(embedding_service, store)
@@ -251,6 +284,9 @@ def test_search_is_isolated_between_generations(tmp_path):
         model="model-b",
         generation_id="gen-002",
     )
+
+    store.generations.seal_generation("gen-001")
+    store.generations.seal_generation("gen-002")
 
     results_a = store.search(
         query_vector=[1.0, 0.0],
@@ -328,3 +364,48 @@ def test_retrieval_allows_sealed_generation(tmp_path):
     assert len(results) == 1
     assert results[0].chunk_id == chunk.chunk_id
     assert provider.calls == 1
+
+@pytest.mark.parametrize("document_ids", [["doc-1"], []])
+def test_retrieval_rejects_open_generation_before_embedding(tmp_path, document_ids):
+    from rag.indexing.generation import GenerationNotSealedError
+
+    store = SQLiteIndexStore(tmp_path / "index.db")
+    create_generation(store)
+    provider = FakeProvider()
+    retrieval = RetrievalService(EmbeddingService(provider), store)
+
+    with pytest.raises(GenerationNotSealedError, match="not sealed"):
+        retrieval.retrieve(
+            query="financial market",
+            document_ids=document_ids,
+            generation_id=DEFAULT_GENERATION_ID,
+        )
+    assert provider.calls == 0
+
+
+def test_store_search_rejects_open_generation(tmp_path):
+    from rag.indexing.generation import GenerationNotSealedError
+
+    store = SQLiteIndexStore(tmp_path / "index.db")
+    create_generation(store)
+    with pytest.raises(GenerationNotSealedError, match="not sealed"):
+        store.search(
+            query_vector=[1.0, 0.0], document_ids=["doc-1"],
+            model="test-model", dimension=2,
+            generation_id=DEFAULT_GENERATION_ID,
+        )
+
+
+def test_retrieval_preserves_missing_generation_error(tmp_path):
+    from rag.indexing.generation import GenerationNotFoundError
+
+    store = SQLiteIndexStore(tmp_path / "index.db")
+    provider = FakeProvider()
+    retrieval = RetrievalService(EmbeddingService(provider), store)
+    with pytest.raises(GenerationNotFoundError, match="not found"):
+        retrieval.retrieve(
+            query="financial market", document_ids=["doc-1"],
+            generation_id="missing-generation",
+        )
+    assert provider.calls == 0
+

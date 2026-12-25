@@ -12,6 +12,26 @@ from rag.indexing import (
     SQLiteIndexStore,
 )
 
+def authorize_test_claim(store):
+    mirror = store.authorization_mirror
+
+    if mirror.get_authorization("job-test") is None:
+        mirror.apply_event({
+            "sequence": 1,
+            "event_type": "claim",
+            "job_id": "job-test",
+            "owner_id": "user-1",
+            "claim_generation": 1,
+            "claim_id": "claim-test",
+            "lease_expires_at": "2099-01-01T00:00:00+00:00",
+        })
+
+    return {
+        "job_id": "job-test",
+        "owner_id": "user-1",
+        "claim_generation": 1,
+        "claim_id": "claim-test",
+    }
 
 def descriptor():
     return {
@@ -198,6 +218,7 @@ def test_concurrent_indexing_and_sealing_preserves_sealed_invariant(
     chunk = make_chunk()
     embedded = make_embedded_chunk(chunk)
     barrier = Barrier(2)
+    claim = authorize_test_claim(store)
 
     def index_generation():
         barrier.wait(timeout=5)
@@ -207,6 +228,7 @@ def test_concurrent_indexing_and_sealing_preserves_sealed_invariant(
                 [chunk],
                 [embedded],
                 generation_id="gen-001",
+                **claim,
             )
             return "written"
         except ValueError as exc:
@@ -239,6 +261,7 @@ def test_concurrent_indexing_and_sealing_preserves_sealed_invariant(
             [chunk],
             [embedded],
             generation_id="gen-001",
+            **claim,
         )
 
     assert store.count("gen-001") == expected_count
