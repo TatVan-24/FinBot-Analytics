@@ -34,9 +34,9 @@ htmlcov/
 *.sqlite
 *.sqlite3
 src/backend/data/
-src/backend/storage/
+src/backend/storage/uploads/
+src/backend/storage/archives/
 !src/backend/data/.gitkeep
-!src/backend/storage/.gitkeep
 
 
 **/test/
@@ -107,3 +107,7 @@ idea/
 
 _integration_backup_deletion_purge_20261216_113219/
 *.txt
+!requirements.txt
+*.patch
+# Runtime observability logs
+monitoring/logs/**/*.jsonl
