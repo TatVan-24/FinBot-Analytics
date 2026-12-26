@@ -17,6 +17,9 @@ from repositories.document_write_contracts import (
     IngestionJobStatus,
 )
 from core.database import get_db, init_db
+from repositories.ingestion_batch_repository import (
+    IngestionBatchRepository,
+)
 
 @pytest.fixture
 def repositories(tmp_path, monkeypatch):
@@ -38,6 +41,49 @@ def repositories(tmp_path, monkeypatch):
         "lock": DocumentLockRepository(),
     }
 
+def admit_jobs_to_batch(
+    repositories,
+    *,
+    owner_id: str,
+    document_job_pairs: list[tuple[str, str]],
+    now: str,
+    namespace_id: str = "default",
+    generation_id: str | None = None,
+) -> dict:
+    """Admit queued jobs into a batch for repository tests.
+
+    Production claim_next_job requires batch_id, generation_id,
+    and a pending membership. This helper creates all three in one
+    transaction, mirroring the batch lifecycle contract.
+    """
+    if generation_id is None:
+        generation_id = f"gen-{uuid4().hex}"
+
+    batch_repo = IngestionBatchRepository()
+    result = batch_repo.create_batch_atomic(
+        owner_id=owner_id,
+        namespace_id=namespace_id,
+        generation_id=generation_id,
+        compatibility={"embedding": {}, "chunking": {}},
+        document_job_pairs=document_job_pairs,
+        now=now,
+    )
+    assert result.status == DocumentWriteStatus.CREATED, (
+        f"admit_jobs_to_batch failed: {result.status}"
+    )
+
+    batch = result.data
+    transition = batch_repo.update_status(
+        batch_id=batch["id"],
+        owner_id=owner_id,
+        expected_status="provisioning",
+        new_status="queued",
+        now=now,
+    )
+    assert transition.status == DocumentWriteStatus.UPDATED, (
+        f"batch transition failed: {transition.status}"
+    )
+    return transition.data
 
 @pytest.fixture
 def source_document(repositories):
@@ -571,7 +617,12 @@ def test_running_job_can_finish_after_document_lock(
 
     created = repositories["job"].create(job, now=now)
     assert created.status == DocumentWriteStatus.CREATED
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=job["owner_id"],
+        document_job_pairs=[(job["document_id"], job["id"])],
+        now=now,
+    )
     claimed = repositories["job"].claim_next_job(
         owner_id=job["owner_id"],
         now=now,
@@ -639,7 +690,12 @@ def test_claim_next_job_assigns_claim_identity(
     }
 
     assert repo.create(job, now=now).status == DocumentWriteStatus.CREATED
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=owner_id,
+        document_job_pairs=[(document["id"], job["id"])],
+        now=now,
+    )
     result = repo.claim_next_job(
         owner_id=owner_id,
         now=now,
@@ -721,7 +777,15 @@ def test_claim_next_job_skips_document_locked_candidate(
 
     assert repo.create(first_job, now=now).status == DocumentWriteStatus.CREATED
     assert repo.create(second_job, now=now).status == DocumentWriteStatus.CREATED
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=owner_id,
+        document_job_pairs=[
+            (first_document["id"], first_job["id"]),
+            (second_document["id"], second_job["id"]),
+        ],
+        now=now,
+    )
     lock = repositories["lock"].acquire_confirmation_lock(
         document_id=first_document["id"],
         owner_id=owner_id,
@@ -767,7 +831,12 @@ def test_claim_next_job_respects_fenced_gate(
     }
 
     assert repo.create(job, now=now).status == DocumentWriteStatus.CREATED
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id="test-user",
+        document_job_pairs=[(source_document["id"], job["id"])],
+        now=now,
+    )
     operation_id = str(uuid4())
 
     try:
@@ -831,7 +900,12 @@ def test_claim_initializes_lease(repositories, source_document):
         "created_at": now,
         "updated_at": now,
     })
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=created.data["owner_id"],
+        document_job_pairs=[(created.data["document_id"], created.data["id"])],
+        now=now,
+    )
     claimed = repo.claim_next_job(source_document["owner_id"], now=now)
 
     assert claimed.status == DocumentWriteStatus.UPDATED
@@ -858,7 +932,12 @@ def test_heartbeat_extends_lease(repositories, source_document):
         "created_at": now,
         "updated_at": now,
     })
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=created.data["owner_id"],
+        document_job_pairs=[(created.data["document_id"], created.data["id"])],
+        now=now,
+    )
     claimed = repo.claim_next_job(source_document["owner_id"], now=now)
     job = claimed.data
 
@@ -891,7 +970,12 @@ def test_heartbeat_rejects_exact_expiration(repositories, source_document):
         "created_at": now,
         "updated_at": now,
     })
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=created.data["owner_id"],
+        document_job_pairs=[(created.data["document_id"], created.data["id"])],
+        now=now,
+    )
     claimed = repo.claim_next_job(source_document["owner_id"], now=now)
     job = claimed.data
 
@@ -925,7 +1009,12 @@ def test_claimed_job_cannot_complete_without_claim_identity(
         "created_at": now,
         "updated_at": now,
     })
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=created.data["owner_id"],
+        document_job_pairs=[(created.data["document_id"], created.data["id"])],
+        now=now,
+    )
     claimed = repo.claim_next_job(source_document["owner_id"], now=now)
     job = claimed.data
 
@@ -999,7 +1088,12 @@ def _create_claimed_job_for_recovery(
     }
 
     assert repo.create(job, now=now).status == DocumentWriteStatus.CREATED
-
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=owner_id,
+        document_job_pairs=[(document["id"], job["id"])],
+        now=now,
+    )
     claimed = repo.claim_next_job(owner_id, now=now)
     assert claimed.status == DocumentWriteStatus.UPDATED
 
@@ -1309,6 +1403,12 @@ def _create_claimed_lifecycle_job(repositories, source_document):
         "updated_at": now,
     }
     assert repo.create(job, now=now).status == DocumentWriteStatus.CREATED
+    admit_jobs_to_batch(
+        repositories,
+        owner_id=job["owner_id"],
+        document_job_pairs=[(job["document_id"], job["id"])],
+        now=now,
+    )
     claimed = repo.claim_next_job(owner_id=job["owner_id"], now=now)
     assert claimed.status == DocumentWriteStatus.UPDATED
     return repo, claimed.data
@@ -1525,7 +1625,13 @@ def test_global_claim_skips_fenced_owner_and_claims_next_owner(
 
         created_job = repo.create(job, now=claim_now)
         assert created_job.status == DocumentWriteStatus.CREATED
-
+        admit_jobs_to_batch(
+            repositories,
+            owner_id=owner_id,
+            document_job_pairs=[(document["id"], job["id"])],
+            now=claim_now,
+            namespace_id=f"test-global-claim-{owner_id}",
+        )
         return job
 
     # Owner A's job is older and must be skipped because its gate is fenced.
