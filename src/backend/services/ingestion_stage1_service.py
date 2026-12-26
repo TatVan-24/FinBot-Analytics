@@ -15,6 +15,7 @@ from repositories.ingestion_stage1_repository import (
 from rag.chunking.schemas import Chunk
 from rag.chunking.structure_aware import StructureAwareChunker
 from rag.chunking.tokenizer import create_default_token_counter
+from rag.ingestion.parsers.pdf_parser import parse_pdf
 from rag.ingestion.parsers.text_parser import parse_text
 from storage.local_file_storage import LocalFileStorage
 
@@ -120,11 +121,14 @@ class Stage1IngestionService:
         file_extension = document["file_extension"].lower()
         content = self.storage.read(document["storage_key"])
 
-        blocks = parse_text(
-            content=content,
-            document_id=document["id"],
-            file_format=file_extension,
-        )
+        if file_extension == "pdf":
+            blocks = parse_pdf(content=content, document_id=document["id"])
+        else:
+            blocks = parse_text(
+                content=content,
+                document_id=document["id"],
+                file_format=file_extension,
+            )
         chunks = self.chunker.chunk(blocks)
 
         created_at = utc_now_iso()
