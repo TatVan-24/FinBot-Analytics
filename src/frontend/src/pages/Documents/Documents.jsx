@@ -25,7 +25,7 @@ function mapDocument(document) {
   };
 }
 
-const SUPPORTED_TYPES = ["pdf", "txt", "md", "csv"];
+const SUPPORTED_TYPES = ["pdf", "txt", "md"];
 
 function Icon({ name, size = 18 }) {
   const paths = {
@@ -342,7 +342,7 @@ export default function Documents() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.txt,.md,.csv"
+              accept=".pdf,.txt,.md"
               multiple
               hidden
               onChange={handleUpload}

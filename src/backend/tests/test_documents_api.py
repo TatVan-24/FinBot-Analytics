@@ -124,7 +124,6 @@ def test_upload_unsupported_file(client):
     "filename,content_type",
     [
         ("report.csv", "text/csv"),
-        ("report.pdf", "application/pdf"),
     ],
 )
 def test_upload_formats_without_pipeline_are_rejected(

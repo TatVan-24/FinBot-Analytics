@@ -148,7 +148,7 @@ def test_user_cannot_delete_another_users_document(service):
     ).is_file()
 
 
-@pytest.mark.parametrize("filename", ["report.csv", "report.pdf"])
+@pytest.mark.parametrize("filename", ["report.csv"])
 def test_upload_rejects_formats_without_pipeline(service, filename):
     with pytest.raises(AppException) as exc:
         service.upload_document(
