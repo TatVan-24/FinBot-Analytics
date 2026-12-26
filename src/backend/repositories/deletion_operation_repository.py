@@ -99,6 +99,20 @@ class DeletionOperationRepository:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def list_ready_to_resume(self) -> list[dict[str, Any]]:
+        """Pending operations whose drain has finished (failed ones stay manual)."""
+        with get_db() as db:
+            rows = db.execute(
+                """
+                SELECT ops.id, ops.owner_id FROM deletion_operations AS ops
+                JOIN user_document_gates AS gates
+                ON gates.operation_id = ops.id AND gates.owner_id = ops.owner_id
+                WHERE ops.status = 'pending' AND gates.state = 'fenced'
+                ORDER BY ops.created_at ASC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_gate(self, owner_id: str, operation_id: str) -> dict | None:
         with get_db() as db:
             row = db.execute(
