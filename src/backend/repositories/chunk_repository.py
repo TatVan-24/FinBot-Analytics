@@ -11,7 +11,7 @@ from repositories.document_write_contracts import (
     check_user_document_gate,
     resolve_now,
 )
-
+from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class ChunkLookupResult:
@@ -19,6 +19,7 @@ class ChunkLookupResult:
     missing_ids: list[str]
     ownership_mismatch_ids: list[str]
     document_relationship_mismatch_ids: list[str]
+    scope_mismatch_ids: list[str] = field(default_factory=list)
 
 
 class ChunkRepository:
@@ -169,8 +170,9 @@ class ChunkRepository:
         self,
         chunk_ids: Sequence[str],
         owner_id: str,
+        allowed_document_ids: Sequence[str] | None = None,
     ) -> ChunkLookupResult:
-        """Look up chunks and classify IDs that cannot be hydrated."""
+        """Hydrate owner-authorized chunks within an optional document scope."""
 
         ordered_ids = list(dict.fromkeys(chunk_ids))
 
@@ -182,10 +184,26 @@ class ChunkRepository:
                 document_relationship_mismatch_ids=[],
             )
 
+        allowed_set = (
+            set(allowed_document_ids)
+            if allowed_document_ids is not None
+            else None
+        )
+
+        if allowed_set == set():
+            return ChunkLookupResult(
+                chunks=[],
+                missing_ids=[],
+                ownership_mismatch_ids=[],
+                document_relationship_mismatch_ids=[],
+                scope_mismatch_ids=[],
+            )
+
         chunks_by_id: dict[str, dict[str, Any]] = {}
-        missing_ids: list[str] = []
         ownership_mismatch_ids: list[str] = []
         document_relationship_mismatch_ids: list[str] = []
+        scope_mismatch_ids: list[str] = []
+        missing_ids: list[str] = []
 
         batch_size = 900
 
@@ -194,10 +212,14 @@ class ChunkRepository:
                 batch = ordered_ids[start:start + batch_size]
                 placeholders = ",".join("?" for _ in batch)
 
+                # First retrieve identity and relationship information.
+                # Do not load chunk content for out-of-scope chunks.
                 rows = db.execute(
                     f"""
                     SELECT
-                        c.*,
+                        c.id,
+                        c.owner_id,
+                        c.document_id,
                         d.id AS matched_document_id,
                         d.owner_id AS document_owner_id
                     FROM chunks AS c
@@ -209,8 +231,17 @@ class ChunkRepository:
                     batch,
                 ).fetchall()
 
-                for row in rows:
-                    chunk_id = row["id"]
+                identities = {
+                    row["id"]: row
+                    for row in rows
+                }
+
+                for chunk_id in batch:
+                    row = identities.get(chunk_id)
+
+                    if row is None:
+                        missing_ids.append(chunk_id)
+                        continue
 
                     if row["owner_id"] != owner_id:
                         ownership_mismatch_ids.append(chunk_id)
@@ -225,23 +256,47 @@ class ChunkRepository:
                         )
                         continue
 
-                    chunk = dict(row)
-                    chunk.pop("matched_document_id")
-                    chunk.pop("document_owner_id")
+                    if (
+                        allowed_set is not None
+                        and row["document_id"] not in allowed_set
+                    ):
+                        scope_mismatch_ids.append(chunk_id)
 
-                    chunks_by_id[chunk_id] = chunk
+                eligible_ids = [
+                    chunk_id
+                    for chunk_id in batch
+                    if chunk_id in identities
+                    and identities[chunk_id]["owner_id"] == owner_id
+                    and identities[chunk_id]["matched_document_id"] is not None
+                    and identities[chunk_id]["document_owner_id"] == owner_id
+                    and (
+                        allowed_set is None
+                        or identities[chunk_id]["document_id"] in allowed_set
+                    )
+                ]
 
-        found_ids = (
-            set(chunks_by_id)
-            | set(ownership_mismatch_ids)
-            | set(document_relationship_mismatch_ids)
-        )
+                if not eligible_ids:
+                    continue
 
-        missing_ids = [
-            chunk_id
-            for chunk_id in ordered_ids
-            if chunk_id not in found_ids
-        ]
+                eligible_placeholders = ",".join(
+                    "?" for _ in eligible_ids
+                )
+
+                hydrated_rows = db.execute(
+                    f"""
+                    SELECT c.*
+                    FROM chunks AS c
+                    JOIN documents AS d
+                        ON d.id = c.document_id
+                        AND d.owner_id = c.owner_id
+                    WHERE c.id IN ({eligible_placeholders})
+                    AND c.owner_id = ?
+                    """,
+                    (*eligible_ids, owner_id),
+                ).fetchall()
+
+                for row in hydrated_rows:
+                    chunks_by_id[row["id"]] = dict(row)
 
         return ChunkLookupResult(
             chunks=[
@@ -254,6 +309,7 @@ class ChunkRepository:
             document_relationship_mismatch_ids=(
                 document_relationship_mismatch_ids
             ),
+            scope_mismatch_ids=scope_mismatch_ids,
         )
 
     def get_by_ids(
