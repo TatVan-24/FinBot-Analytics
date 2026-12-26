@@ -268,19 +268,6 @@ class StructureAwareChunker:
         )
 
     def _get_chunker_config(self) -> dict[str, Any]:
-        config = {
-            "max_tokens": self.config.max_tokens,
-            "overlap_tokens": self.config.overlap_tokens,
-            "strategy": self.config.strategy,
-        }
-
-        # Only record the tokenizer encoding when the implementation
-        # explicitly exposes it. TokenCounter does not require this field.
-        encoding_name = getattr(self.tokenizer, "encoding_name", None)
-
-        if isinstance(encoding_name, str) and encoding_name:
-            config["encoding_name"] = encoding_name
-
         return {
             "max_tokens": self.config.max_tokens,
             "overlap_tokens": self.config.overlap_tokens,
@@ -333,7 +320,13 @@ class StructureAwareChunker:
             token_count=self.tokenizer.count_tokens(text),
             source_type=next(iter(source_types)),
             source_block_ids=source_block_ids,
-            page_numbers=[],
+            page_numbers=sorted(
+                {
+                    fragment.locator["page"]
+                    for fragment in fragments
+                    if "page" in fragment.locator
+                }
+            ),
             heading_context=list(buffer.heading_context),
             block_types=list(
                 dict.fromkeys(
