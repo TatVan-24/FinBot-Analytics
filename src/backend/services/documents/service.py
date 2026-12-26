@@ -1,10 +1,12 @@
 
+import logging
 from datetime import datetime, timezone
 from pathlib import PurePath
 from uuid import uuid4
 
 from core.database import get_db
 from core.exceptions import AppException
+from observability import log_event
 from repositories.document_repository import DocumentRepository
 from storage.local_file_storage import LocalFileStorage
 from repositories.document_ingestion_repository import (
@@ -17,7 +19,9 @@ from core.transaction import (
     TransactionOutcomeUnknownError,
 )
 
-SUPPORTED_EXTENSIONS = {"txt", "md"}
+logger = logging.getLogger(__name__)
+
+SUPPORTED_EXTENSIONS = {"txt", "md", "pdf"}
 
 DOCUMENT_STATUSES = {
     "uploaded",
@@ -80,6 +84,15 @@ class DocumentService:
                 message=f"File size exceeds the {limit_mb:g} MB limit.",
             )
 
+        if extension == "pdf":
+            if b"%PDF-" not in content[:1024]:
+                raise AppException(
+                    status_code=422,
+                    code="INVALID_PDF",
+                    message="File is not a valid PDF.",
+                )
+            content_type = "application/pdf"
+
         document_id = str(uuid4())
         now = datetime.now(timezone.utc).isoformat()
 
@@ -121,6 +134,12 @@ class DocumentService:
             )
 
             if result.status == DocumentWriteStatus.CREATED:
+                log_event(
+                    logger, logging.INFO, "document.uploaded",
+                    document_id=document_id, job_id=job["id"],
+                    file_extension=document["file_extension"],
+                    size_bytes=document["size_bytes"],
+                )
                 return result.data
 
             error_mapping = {
