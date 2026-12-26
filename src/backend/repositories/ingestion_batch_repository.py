@@ -415,6 +415,63 @@ class IngestionBatchRepository:
             )
             return cursor.rowcount == 1
 
+    def next_admissible_documents(
+        self, namespace_id: str
+    ) -> tuple[str, list[str]] | None:
+        """Unbatched queued documents of the longest-waiting owner.
+
+        An owner with a deletion gate may only batch jobs that the gate
+        admitted while it is draining; otherwise the drain never finishes.
+        """
+        with get_db() as db:
+            busy = db.execute(
+                """
+                SELECT 1 FROM ingestion_batches
+                WHERE namespace_id = ?
+                AND status IN (
+                    'provisioning', 'queued', 'processing', 'finalizing', 'failed'
+                )
+                """,
+                (namespace_id,),
+            ).fetchone()
+            if busy is not None:
+                return None
+            rows = db.execute(
+                """
+                SELECT jobs.owner_id, jobs.document_id
+                FROM ingestion_jobs AS jobs
+                JOIN documents
+                ON documents.id = jobs.document_id
+                AND documents.owner_id = jobs.owner_id
+                LEFT JOIN user_document_gates AS gates
+                ON gates.owner_id = jobs.owner_id
+                WHERE jobs.status = 'queued'
+                AND jobs.batch_id IS NULL
+                AND documents.status = 'uploaded'
+                AND (
+                    gates.owner_id IS NULL
+                    OR (
+                        gates.state = 'draining'
+                        AND jobs.admitted_operation_id = gates.operation_id
+                    )
+                )
+                ORDER BY jobs.created_at ASC, jobs.id ASC
+                """
+            ).fetchall()
+        if not rows:
+            return None
+        owner_id = rows[0]["owner_id"]
+        return owner_id, [r["document_id"] for r in rows if r["owner_id"] == owner_id]
+
+    def list_stale_provisioning(self, updated_before: str) -> list[dict[str, Any]]:
+        with get_db() as db:
+            rows = db.execute(
+                "SELECT id, owner_id, generation_id FROM ingestion_batches "
+                "WHERE status = 'provisioning' AND updated_at < ?",
+                (updated_before,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def release_unstarted_batch(self, batch_id: str, owner_id: str) -> None:
         """Undo a batch whose provisioning failed; its jobs can be re-batched."""
         with get_db() as db:
