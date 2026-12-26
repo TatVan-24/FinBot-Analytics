@@ -4,6 +4,7 @@ import time
 from typing import Any
 
 from core.config import get_settings
+from observability import log_event
 from repositories.chunk_repository import ChunkRepository
 from repositories.ingestion_batch_repository import IngestionBatchRepository
 from repositories.document_write_contracts import (
@@ -12,6 +13,8 @@ from repositories.document_write_contracts import (
 )
 from repositories.ingestion_job_repository import IngestionJobRepository
 from repositories.rag_namespace_repository import RagNamespaceRepository
+from services.deletion.purge_service import DeletionNotReadyError, PurgeService
+from services.ingestion_batch_service import IngestionBatchService
 from services.ingestion_stage1_service import Stage1IngestionService
 from services.ingestion_stage2_service import Stage2IngestionService
 from worker.failure_classifier import ErrorCategory, classify_exception
@@ -27,6 +30,10 @@ from services.ingestion_batch_finalizer import (
 from rag.embedding.factory import create_embedding_service
 
 logger = logging.getLogger(__name__)
+def _elapsed_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 3)
+
+
 def _claim_context(worker_id: str, job: dict[str, Any]) -> str:
     return (
         f"worker_id={worker_id} "
@@ -86,6 +93,7 @@ class IngestionWorker:
         poll_interval = self.settings.ingestion_worker_poll_interval_seconds
 
         next_recovery_at = 0.0
+        next_admission_at = 0.0
 
         while not self.shutdown.is_draining:
             if time.monotonic() >= next_recovery_at:
@@ -94,6 +102,14 @@ class IngestionWorker:
                     time.monotonic()
                     + self.settings.ingestion_heartbeat_interval_seconds
                 )
+
+            if time.monotonic() >= next_admission_at:
+                if not self._admit_queued_jobs():
+                    # Back off so a provisioning error is not retried every poll.
+                    next_admission_at = (
+                        time.monotonic()
+                        + self.settings.ingestion_heartbeat_interval_seconds
+                    )
 
             try:
                 claim_result = self.job_repo.claim_next_job()
@@ -113,6 +129,12 @@ class IngestionWorker:
                         job["claim_generation"],
                         job["claim_id"],
                         job.get("attempt", 0),
+                    )
+
+                    log_event(
+                        logger, logging.INFO, "job.claimed",
+                        job_id=job["id"], document_id=job["document_id"],
+                        worker_id=self.worker_id, attempt=job.get("attempt", 0),
                     )
 
                     self._process_job(job)
@@ -166,15 +188,55 @@ class IngestionWorker:
         except Exception:
             logger.exception("Batch recovery failed.")
 
+        try:
+            IngestionBatchService().release_stale_provisioning()
+        except Exception:
+            logger.exception("Provisioning recovery failed.")
+
+        try:
+            self._resume_deletions()
+        except Exception:
+            logger.exception("Deletion recovery failed.")
+
+    def _admit_queued_jobs(self) -> bool:
+        """Return False if admission failed and should be retried later."""
+        try:
+            IngestionBatchService().admit_queued_jobs()
+            return True
+        except Exception:
+            logger.exception("Batch admission failed; jobs stay queued.")
+            return False
+
+    def _resume_deletions(self) -> None:
+        from repositories.deletion_operation_repository import (
+            DeletionOperationRepository,
+        )
+
+        for operation in DeletionOperationRepository().list_ready_to_resume():
+            try:
+                PurgeService().execute(operation["id"], operation["owner_id"])
+            except DeletionNotReadyError:
+                pass  # another caller started it first
+            except Exception:
+                logger.exception("Deletion resume failed for %s", operation["id"])
+
     def _process_job(self, job: dict[str, Any]) -> None:
         job_id = job["id"]
         job_started_at = time.perf_counter()
         context = _claim_context(self.worker_id, job)
 
         logger.info("event=job_processing_started %s", context)
+        log_event(
+            logger, logging.INFO, "job.started",
+            job_id=job_id, worker_id=self.worker_id,
+            attempt=job.get("attempt", 0),
+        )
         self.shutdown.on_job_start(job_id)
 
         claim_lost_flag = {"lost": False}
+        # Set once this worker has written the job's outcome: a later heartbeat
+        # rejection is then expected and is not a lost lease.
+        outcome_written = False
 
         def on_claim_lost() -> None:
             claim_lost_flag["lost"] = True
@@ -193,6 +255,10 @@ class IngestionWorker:
         try:
             stage1_started_at = time.perf_counter()
             logger.info("event=stage_started stage=stage1 %s", context)
+            log_event(
+                logger, logging.INFO, "stage.started",
+                job_id=job_id, stage="stage1",
+            )
             stage1_result = self.stage1_service.process_claim(
                 job_id=job_id,
                 owner_id=job["owner_id"],
@@ -205,6 +271,15 @@ class IngestionWorker:
                 time.perf_counter() - stage1_started_at,
                 stage1_result.status,
             )
+            if stage1_result.status in {
+                DocumentWriteStatus.CREATED,
+                DocumentWriteStatus.ALREADY_COMPLETED,
+            }:
+                log_event(
+                    logger, logging.INFO, "stage.completed",
+                    job_id=job_id, stage="stage1",
+                    duration_ms=_elapsed_ms(stage1_started_at),
+                )
             if claim_lost_flag["lost"]:
                 logger.warning("Claim lost during Stage 1 for job %s.", job_id)
                 return
@@ -252,7 +327,7 @@ class IngestionWorker:
                     else ErrorCategory.UNEXPECTED
                 )
 
-                self._handle_failure(
+                outcome_written = self._handle_failure(
                     job,
                     stage="stage1",
                     error_category=category,
@@ -297,7 +372,11 @@ class IngestionWorker:
                 return
                 
             stage2_started_at = time.perf_counter()
-            logger.info("event=stage_started stage=stage2 %s", context)            
+            logger.info("event=stage_started stage=stage2 %s", context)
+            log_event(
+                logger, logging.INFO, "stage.started",
+                job_id=job_id, stage="stage2",
+            )            
             self.stage2_service.process_stage2(
                 document_id=job["document_id"],
                 owner_id=job["owner_id"],
@@ -312,6 +391,11 @@ class IngestionWorker:
                 "event=stage_completed stage=stage2 %s duration_seconds=%.3f",
                 context,
                 time.perf_counter() - stage2_started_at,
+            )
+            log_event(
+                logger, logging.INFO, "stage.completed",
+                job_id=job_id, stage="stage2",
+                duration_ms=_elapsed_ms(stage2_started_at),
             )
 
             if claim_lost_flag["lost"]:
@@ -329,6 +413,13 @@ class IngestionWorker:
             if finalize_result.status == DocumentWriteStatus.UPDATED:
                 logger.info(
                     "event=job_completed outcome=success %s", context
+                )
+                outcome_written = True
+                log_event(
+                    logger, logging.INFO, "job.completed",
+                    job_id=job_id, document_id=job["document_id"],
+                    batch_id=job.get("batch_id"),
+                    duration_ms=_elapsed_ms(job_started_at),
                 )
 
                 batch_id = job.get("batch_id")
@@ -372,8 +463,9 @@ class IngestionWorker:
                 exc_info=True,
             )
 
-            self._handle_failure(
+            outcome_written = self._handle_failure(
                 job,
+                error_type=type(error).__name__,
                 stage="processing",
                 error_category=category,
                 error_message=str(error),
@@ -385,6 +477,11 @@ class IngestionWorker:
             heartbeat.join(
                 timeout=self.settings.ingestion_worker_heartbeat_join_timeout_seconds
             )
+            if claim_lost_flag["lost"] and not outcome_written:
+                log_event(
+                    logger, logging.WARNING, "lease.lost",
+                    job_id=job_id, claim_generation=job["claim_generation"],
+                )
             self.shutdown.on_job_done(job_id)
             logger.info(
                 "event=job_processing_finished %s duration_seconds=%.3f",
@@ -399,7 +496,9 @@ class IngestionWorker:
         error_category: ErrorCategory,
         error_message: str,
         claim_lost_flag: dict[str, bool],
-    ) -> None:
+        error_type: str | None = None,
+    ) -> bool:
+        """Return True only if a failed or retry state was persisted."""
         job_id = job["id"]
         context = _claim_context(self.worker_id, job)
 
@@ -408,10 +507,10 @@ class IngestionWorker:
                 "Skipping terminal operation for lost claim on job %s.",
                 job_id,
             )
-            return
+            return False
 
         if error_category == ErrorCategory.CLAIM_LOST:
-            return
+            return False
 
         if error_category == ErrorCategory.INFRASTRUCTURE:
             try:
@@ -425,14 +524,14 @@ class IngestionWorker:
                     "Recovery will handle the unresolved claim.",
                     job_id,
                 )
-                return
+                return False
 
             if persisted_job is None:
                 logger.warning(
                     "Job %s no longer exists. No terminal operation attempted.",
                     job_id,
                 )
-                return
+                return False
 
             same_claim = (
                 persisted_job.get("status") == "running"
@@ -449,7 +548,7 @@ class IngestionWorker:
                     job_id,
                     persisted_job.get("status"),
                 )
-                return
+                return False
 
             logger.warning(
                 "Infrastructure failure left job %s running under the "
@@ -457,7 +556,7 @@ class IngestionWorker:
                 "will handle it after lease expiry.",
                 job_id,
             )
-            return
+            return False
 
         attempt = job.get("attempt", 0)
         should_fail = (
@@ -467,7 +566,7 @@ class IngestionWorker:
         )
 
         if claim_lost_flag["lost"]:
-            return
+            return False
 
         if should_fail:
             result = self.job_repo.fail_ingestion_claim(
@@ -496,7 +595,7 @@ class IngestionWorker:
                 job_id,
                 result.status,
             )
-            return
+            return False
 
         if should_fail:
             logger.error(
@@ -504,6 +603,11 @@ class IngestionWorker:
                 context,
                 error_category.value,
                 stage,
+            )
+            log_event(
+                logger, logging.ERROR, "job.failed",
+                job_id=job_id, stage=stage, error_type=error_type,
+                error_code=error_category.value,
             )
             if job.get("batch_id") is not None:
                 try:
@@ -523,6 +627,12 @@ class IngestionWorker:
                 error_category.value,
                 stage,
             )
+            log_event(
+                logger, logging.WARNING, "job.retry_scheduled",
+                job_id=job_id, attempt=attempt,
+                error_type=error_type or error_category.value,
+            )
+        return True
 
     def _finalize_batch_if_ready(
         self,
@@ -537,16 +647,3 @@ class IngestionWorker:
             batch_id=batch_id,
             owner_id=owner_id,
         )
-
-def main() -> None:
-    import sys
-    from core.logging import setup_logging
-
-    setup_logging(service="worker")
-    worker_id = sys.argv[1] if len(sys.argv) > 1 else "worker-default"
-    worker = IngestionWorker(worker_id)
-    worker.run_forever()
-
-
-if __name__ == "__main__":
-    main()

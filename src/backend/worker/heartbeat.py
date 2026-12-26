@@ -4,6 +4,7 @@ import time
 from typing import Callable
 
 from core.config import get_settings
+from observability import log_event
 from repositories.ingestion_job_repository import IngestionJobRepository
 from repositories.document_write_contracts import DocumentWriteStatus
 
@@ -58,7 +59,11 @@ class HeartbeatThread(threading.Thread):
                     self.on_claim_lost()
                     break
                     
-            except Exception:
+            except Exception as error:
+                log_event(
+                    logger, logging.WARNING, "lease.renewal_failed",
+                    job_id=self.job_id, error_type=type(error).__name__,
+                )
                 logger.exception(
                     "event=heartbeat_error "
                     "job_id=%s claim_generation=%s claim_id=%s",

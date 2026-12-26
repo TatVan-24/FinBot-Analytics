@@ -7,7 +7,7 @@ from worker.runtime import IngestionWorker
 
 
 if __name__ == "__main__":
-    setup_logging(service="worker")
+    setup_logging("worker")
     logger = logging.getLogger(__name__)
 
     logger.info("event=worker_startup")
@@ -39,4 +39,3 @@ if __name__ == "__main__":
     except Exception:
         logger.exception("event=worker_startup_or_runtime_failed")
         raise
-
