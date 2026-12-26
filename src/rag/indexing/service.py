@@ -1,4 +1,8 @@
+import logging
+import time
 from typing import Any, Callable, Sequence
+
+from observability import log_event
 
 from rag.chunking.schemas import Chunk
 from rag.embedding.service import EmbeddingService
@@ -6,6 +10,9 @@ from rag.embedding.schemas import EmbeddedChunk
 from rag.indexing.generation import GenerationNotFoundError
 from rag.indexing.store import SQLiteIndexStore
 from rag.chunking.structure_aware import CHUNKER_IMPLEMENTATION_VERSION
+
+
+logger = logging.getLogger(__name__)
 
 
 class IndexingService:
@@ -28,6 +35,7 @@ class IndexingService:
         claim_id: str,
         before_write: Callable[[], Any] | None = None,
     ) -> list[EmbeddedChunk]:
+        started = time.perf_counter()
         SQLiteIndexStore._validate_generation_id(generation_id)
 
         if not chunks:
@@ -121,6 +129,11 @@ class IndexingService:
             owner_id=owner_id,
             claim_generation=claim_generation,
             claim_id=claim_id,
+        )
+        log_event(
+            logger, logging.INFO, "indexing.completed",
+            generation_id=generation_id, chunk_count=len(embedded_chunks),
+            duration_ms=round((time.perf_counter() - started) * 1000, 3),
         )
 
         return embedded_chunks

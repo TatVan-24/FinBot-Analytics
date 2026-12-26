@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import logging
+import time
 from typing import TYPE_CHECKING, Sequence
+
+from observability import log_event
 
 from rag.embedding.service import EmbeddingService
 from rag.indexing.generation import (
@@ -11,6 +15,9 @@ from rag.retrieval.schemas import RetrievalResult
 
 if TYPE_CHECKING:
     from rag.indexing.store import SQLiteIndexStore
+
+
+logger = logging.getLogger(__name__)
 
 
 class EmbeddingCompatibilityError(ValueError):
@@ -27,6 +34,34 @@ class RetrievalService:
         self.store = store
 
     def retrieve(
+        self,
+        query: str,
+        document_ids: Sequence[str],
+        *,
+        generation_id: str,
+        top_k: int = 10,
+    ) -> list[RetrievalResult]:
+        started = time.perf_counter()
+        try:
+            results = self._retrieve(
+                query, document_ids, generation_id=generation_id, top_k=top_k
+            )
+        except Exception as error:
+            log_event(
+                logger, logging.ERROR, "retrieval.failed", log_type="rag",
+                generation_id=generation_id, error_type=type(error).__name__,
+                duration_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
+            raise
+        log_event(
+            logger, logging.INFO, "retrieval.completed", log_type="rag",
+            generation_id=generation_id, document_count=len(document_ids),
+            top_k=top_k, result_count=len(results),
+            duration_ms=round((time.perf_counter() - started) * 1000, 3),
+        )
+        return results
+
+    def _retrieve(
         self,
         query: str,
         document_ids: Sequence[str],

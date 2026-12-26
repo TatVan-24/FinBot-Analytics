@@ -3,6 +3,7 @@ import math
 import time
 from typing import Sequence
 
+from observability import log_event
 from rag.embedding.provider import EmbeddingProvider
 from rag.embedding.schemas import (
     EmbeddingInputType,
@@ -113,9 +114,27 @@ class EmbeddingService:
                 provider_name, model_name, input_type, len(texts),
                 result.usage, started, "success",
             )
+            # embedding.completed
+            log_event(
+                logger, logging.INFO, "embedding.completed",
+                log_type="rag",
+                provider=provider_name,
+                model=model_name,
+                dimension=dimension,
+                input_count=len(texts),
+                duration_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
             return result
 
-        except Exception:
+        except Exception as error:
+            log_event(
+                logger, logging.ERROR, "embedding.failed",
+                log_type="rag",
+                provider=provider_name,
+                model=model_name,
+                error_type=type(error).__name__,
+                duration_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
             self._record_usage(
                 provider_name, model_name, input_type, len(texts),
                 None, started, "error",
