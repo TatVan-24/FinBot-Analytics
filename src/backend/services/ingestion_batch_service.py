@@ -1,9 +1,11 @@
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from core.config import get_settings
 from core.database import get_db
 from core.exceptions import AppException
+from observability import log_event
 from rag.indexing.generation import GenerationRepository
 from rag.indexing.store import SQLiteIndexStore
 from repositories.document_repository import DocumentRepository
@@ -12,6 +14,9 @@ from repositories.ingestion_batch_repository import (
     IngestionBatchRepository,
 )
 from repositories.rag_namespace_repository import RagNamespaceRepository
+
+
+logger = logging.getLogger(__name__)
 
 
 class IngestionBatchService:
@@ -143,20 +148,57 @@ class IngestionBatchService:
                 compatibility=compatibility,
             )
         except Exception:
-            generation = self.namespace_repo.get_generation(generation_id)
-            if generation is not None and generation["status"] == "building":
-                self.namespace_repo.fail_generation(generation_id)
-            self.batch_repo.release_unstarted_batch(batch["id"], owner_id)
+            self._release(batch["id"], owner_id, generation_id)
             raise
 
-        self.batch_repo.update_status(
+        queued = self.batch_repo.update_status(
             batch_id=batch["id"],
             owner_id=owner_id,
             expected_status="provisioning",
             new_status="queued",
         )
+        if queued.status != DocumentWriteStatus.UPDATED:
+            self._release(batch["id"], owner_id, generation_id)
+            raise AppException(
+                409,
+                "BATCH_CREATE_REJECTED",
+                f"Batch could not be queued: {queued.status}",
+            )
+        log_event(
+            logger, logging.INFO, "batch.created",
+            batch_id=batch["id"], generation_id=generation_id,
+            document_count=len(document_job_pairs),
+        )
 
         return self.batch_repo.get_batch(batch["id"], owner_id)
+
+    def _release(self, batch_id: str, owner_id: str, generation_id: str) -> None:
+        """Return a batch's jobs to the unbatched queue."""
+        generation = self.namespace_repo.get_generation(generation_id)
+        if generation is not None and generation["status"] == "building":
+            self.namespace_repo.fail_generation(generation_id)
+        self.batch_repo.release_unstarted_batch(batch_id, owner_id)
+
+    def admit_queued_jobs(self, namespace_id: str = "default") -> str | None:
+        """Batch waiting uploads once the namespace is free."""
+        waiting = self.batch_repo.next_admissible_documents(namespace_id)
+        if waiting is None:
+            return None
+        owner_id, document_ids = waiting
+        batch = self.create_batch(
+            owner_id=owner_id,
+            document_ids=document_ids,
+            namespace_id=namespace_id,
+        )
+        return batch["id"]
+
+    def release_stale_provisioning(self, older_than_seconds: int = 300) -> int:
+        """Free the namespace after a crash in the middle of provisioning."""
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+        stale = self.batch_repo.list_stale_provisioning(cutoff.isoformat())
+        for batch in stale:
+            self._release(batch["id"], batch["owner_id"], batch["generation_id"])
+        return len(stale)
 
     def _provision_generation(
         self,
