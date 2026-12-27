@@ -258,3 +258,26 @@ Financial Analysis/
 ├── FinBot_Analytics_Aurora_Glass_v1.zip
 └── README.md
 ```
+## Database and storage environment selection
+
+Backend and RAG resolve persistent resource paths from the same `DB_ENV` setting
+in the repository-root `.env` file (or process environment):
+
+| `DB_ENV` | Backend DB | RAG DB | Storage |
+|---|---|---|---|
+| `local` | `src/backend/data/app.db` | `src/rag/data/index.db` | `src/backend/storage/` |
+| `prod` | `src/backend/data/prod_app.db` | `src/rag/data/prod_index.db` | `src/backend/prod_storage/` |
+| `test` | `src/backend/data/test_app.db` | `src/rag/data/test_index.db` | `src/backend/test_storage/` |
+
+Set `DB_ENV=local` for development and `DB_ENV=prod` in the product runtime.
+When `ENVIRONMENT` is not explicitly supplied, the backend runtime mode follows
+`DB_ENV` (so product DB selection does not accidentally retain local auth mode).
+The test suites force `DB_ENV=test`, then override database and storage paths with
+per-test temporary directories. Tests also reject direct SQLite connections to
+both local and product databases. Do not point tests at either persistent
+runtime environment.
+
+The environment selector changes resource locations only; it does not copy,
+clean, migrate, or otherwise transform existing database contents. Existing
+`app.db` and `index.db` remain the local datasets. Product databases are created
+independently when the product runtime initializes its schema.
