@@ -1,9 +1,12 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from shared.database_paths import PROJECT_ROOT, get_runtime_paths
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -12,7 +15,10 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 class Settings(BaseSettings):
     app_name: str = "Financial Analysis API"
     app_version: str = "0.1.0"
-    environment: str = "local"
+    db_env: Literal["local", "prod", "test"] = "local"
+    environment: str = Field(
+        default_factory=lambda data: "prod" if data.get("db_env") == "prod" else "local"
+    )
 
     observability_enabled: bool = True
     observability_log_level: str = "INFO"
@@ -23,8 +29,12 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:5173"]
 
-    archive_directory: Path = BACKEND_DIR / "storage" / "archives"
-    upload_directory: Path = BACKEND_DIR / "storage" / "uploads"
+    archive_directory: Path = Field(
+        default_factory=lambda data: get_runtime_paths(data["db_env"]).archive_directory
+    )
+    upload_directory: Path = Field(
+        default_factory=lambda data: get_runtime_paths(data["db_env"]).upload_directory
+    )
     max_upload_size_bytes: int = 10 * 1024 * 1024
 
     ingestion_lease_seconds: int = Field(default=120, gt=0)
@@ -57,7 +67,7 @@ class Settings(BaseSettings):
         )
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
