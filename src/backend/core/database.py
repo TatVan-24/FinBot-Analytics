@@ -5,15 +5,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from shared.database_paths import get_runtime_paths
+
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
-DATABASE_PATH = Path(
-    os.getenv(
-        "DATABASE_PATH",
-        str(BACKEND_DIR / "data" / "app.db"),
-    )
-)
+DATABASE_PATH = get_runtime_paths().backend_database
+
 
 def create_connection() -> sqlite3.Connection:
     """Create and configure a SQLite connection without managing its lifecycle."""
