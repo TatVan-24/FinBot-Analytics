@@ -9,7 +9,12 @@ from repositories.document_repository import DocumentRepository
 
 
 @pytest.fixture
-def repository():
+def repository(tmp_path, monkeypatch):
+    # Keep this fixture explicitly isolated even without relying only on the
+    # suite-wide safety fixture in conftest.py.
+    import core.database as backend_database
+
+    monkeypatch.setattr(backend_database, "DATABASE_PATH", tmp_path / "app.db")
     init_db()
     return DocumentRepository()
 
