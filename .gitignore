@@ -36,6 +36,8 @@ htmlcov/
 src/backend/data/
 src/backend/storage/uploads/
 src/backend/storage/archives/
+src/backend/prod_storage/
+src/backend/test_storage/
 !src/backend/data/.gitkeep
 
 
@@ -115,4 +117,5 @@ monitoring/logs/
 /backups/
 /tools/
 src/rag/data/
-backend/services/retrieval_service.py.overwritten-test-backup
+*.overwritten-test-backup
+/results/
