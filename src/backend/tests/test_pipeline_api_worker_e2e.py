@@ -27,6 +27,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "archive_directory", tmp_path / "archives")
 
     embedding = get_embedding_settings()
+    # The fixture mocks NvidiaEmbeddingProvider.embed.
+    monkeypatch.setattr(embedding, "provider", "nvidia")
     monkeypatch.setattr(embedding, "model_name", "fake-model")
     monkeypatch.setattr(embedding, "dimension", 3)
     monkeypatch.setattr(embedding, "api_key", _secret())
