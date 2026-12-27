@@ -15,8 +15,9 @@ from rag.indexing.generation import (
     GenerationRepository,
 )
 from rag.indexing.authorization import AuthorizationMirror
+from shared.database_paths import get_runtime_paths
 
-DEFAULT_INDEX_DB = Path(__file__).resolve().parents[1] / "data" / "index.db"
+DEFAULT_INDEX_DB = get_runtime_paths().rag_database
 
 @dataclass(frozen=True)
 class CopyGenerationResult:
